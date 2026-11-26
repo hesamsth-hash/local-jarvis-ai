@@ -17,13 +17,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  listModels,
-  PRESETS,
-  testConnection,
-  type LlmConfig,
-  type ModelInfo,
-} from "@/lib/jarvis/llm";
+import { PRESETS, type LlmConfig, type ModelInfo } from "@/lib/jarvis/llm";
 import { cn } from "@/lib/utils";
 
 interface ModelSettingsProps {
@@ -48,7 +42,17 @@ export function ModelSettings({
   const applyPreset = (id: string) => {
     const p = PRESETS.find((x) => x.id === id);
     if (!p) return;
-    onChange({ ...config, provider: p.provider, url: p.url, model: "", presetId: p.id });
+    // Switching brains must NOT carry the previous provider's key over to a
+    // different host — that key belongs to the old endpoint, not this one.
+    const keepKey = p.id === config.presetId;
+    onChange({
+      ...config,
+      provider: p.provider,
+      url: p.url,
+      model: "",
+      presetId: p.id,
+      apiKey: keepKey ? (config.apiKey ?? "") : "",
+    });
   };
 
   return (
@@ -126,15 +130,24 @@ export function ModelSettings({
           {status === "online" ? "Online" : "Test"}
         </Button>
       </div>
-      {/* Cloud API key (Fireworks / Groq / OpenRouter) */}
-      {preset?.cloud && !preset.keyless && (
+      {/* API key — cloud providers need one, local gateways may too */}
+      {preset && !preset.keyless && (
         <div className="space-y-1.5">
-          <p className="text-xs font-medium">API key</p>
+          <p className="text-xs font-medium">
+            API key
+            {!preset.cloud && (
+              <span className="font-normal text-muted-foreground"> (optional)</span>
+            )}
+          </p>
           <Input
             type="password"
             value={config.apiKey ?? ""}
             onChange={(e) => onChange({ ...config, apiKey: e.target.value })}
-            placeholder="paste your key — stored on this device only"
+            placeholder={
+              preset.cloud
+                ? "paste your key — stored on this device only"
+                : "optional — only if your local gateway requires a bearer token"
+            }
             className="h-9 font-mono text-xs"
             spellCheck={false}
           />

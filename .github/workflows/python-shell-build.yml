@@ -23,6 +23,9 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
 
+      - name: Unit tests
+        run: bun install --frozen-lockfile && bun test
+
       - name: Build the web UI (bundled into the exe)
         run: bun install --frozen-lockfile && bun run build
 

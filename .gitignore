@@ -12,6 +12,9 @@ dist
 dist-ssr
 *.local
 
+# Offline CLI local state (API endpoints, keys, memory)
+.jarvis/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

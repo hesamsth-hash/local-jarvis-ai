@@ -27,6 +27,9 @@ jobs:
       - name: Install frontend dependencies
         run: bun install --frozen-lockfile
 
+      - name: Unit tests (fail before the 45-minute build)
+        run: bun test
+
       - name: Build frontend
         run: bun run build
 

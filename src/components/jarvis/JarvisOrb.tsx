@@ -1,7 +1,9 @@
+import { useEffect, useRef } from "react";
 import { motion } from "framer-motion";
 import { Mic, MicOff } from "lucide-react";
 import type { VoiceState } from "@/lib/jarvis/types";
 import { CommandHud } from "@/components/jarvis/CommandHud";
+import { createReactor, type ReactorHandle } from "@/components/jarvis/reactor-core";
 import { cn } from "@/lib/utils";
 
 interface JarvisOrbProps {
@@ -27,12 +29,20 @@ const STATE_HINT: Record<VoiceState, string> = {
   speaking: "Voice output in progress",
 };
 
+/** Read the current accent hue so the reactor matches the theme. */
+function readAccentHue(el: HTMLElement | null): number {
+  if (!el) return 195;
+  const raw = getComputedStyle(el).getPropertyValue("--accent-h").trim();
+  const n = Number.parseFloat(raw);
+  return Number.isFinite(n) ? n : 195;
+}
+
 /**
- * The reactor core — now a 3D gimbal reactor, not a flat 2D disc:
- *  - perspective stage with three counter-rotating tilted coil plates,
- *  - a yawing equator ring for real depth wobble,
- *  - a Mark-LVII command HUD ring around the whole assembly,
- *  - hot red ONLY while the mic is live; thinking/speaking stay reactor cyan.
+ * The reactor core — the Mark-LVII holographic globe: a translucent sphere above
+ * a projector platform, latitude/meridian lines with real depth cueing, two
+ * gyroscope rings and an orbit ring carrying tracers. Drawn in software on a 2-D
+ * canvas, so it needs no GPU path and no extra dependency, and its spin rate and
+ * inner light follow the voice state (hot red only while the mic is live).
  */
 export function JarvisOrb({
   state,
@@ -41,28 +51,68 @@ export function JarvisOrb({
   onToggleListen,
   className,
 }: JarvisOrbProps) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const reactorRef = useRef<ReactorHandle | null>(null);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const reactor = createReactor(canvas, state);
+    reactorRef.current = reactor;
+    reactor.setHue(readAccentHue(wrapRef.current));
+    return () => {
+      reactor.dispose();
+      if (reactorRef.current === reactor) reactorRef.current = null;
+    };
+    // mount once; state/hue flow through the effects below
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    reactorRef.current?.setState(state);
+  }, [state]);
+
+  useEffect(() => {
+    // the accent picker can retint at runtime — read the CSS variable only when
+    // the theme actually changes, not on every render (getComputedStyle forces
+    // a style recalc)
+    const sync = () => reactorRef.current?.setHue(readAccentHue(wrapRef.current));
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class", "style", "data-theme"],
+    });
+    return () => observer.disconnect();
+  }, []);
+
   const listening = state === "listening";
   const speaking = state === "speaking";
   const thinking = state === "thinking";
 
   return (
-    <div className={cn("orb-state-hue flex flex-col items-center gap-4", className)} data-voice={state}>
+    <div
+      ref={wrapRef}
+      className={cn("orb-state-hue flex flex-col items-center gap-4", className)}
+      data-voice={state}
+    >
       <div className="orb-stage relative size-44 sm:size-52">
-        {/* halo — hue follows the state (red only when listening) */}
+        {/* ambient glow follows voice state */}
         <motion.div
-          className="absolute -inset-6 rounded-full bg-primary/25 blur-2xl"
+          className="absolute -inset-6 rounded-full blur-2xl"
           style={{
             background: listening
               ? "radial-gradient(circle, oklch(0.64 0.21 12 / 0.5) 0%, transparent 70%)"
-              : undefined,
+              : "radial-gradient(circle, oklch(0.72 0.14 var(--accent-h) / 0.34) 0%, transparent 70%)",
           }}
           animate={{
-            opacity: listening ? [0.45, 0.8, 0.45] : 0.22,
-            scale: listening ? [0.92, 1.1, 0.92] : 1,
+            opacity: listening ? [0.45, 0.8, 0.45] : thinking ? [0.25, 0.45, 0.25] : 0.28,
+            scale: listening ? [0.92, 1.08, 0.92] : thinking ? [0.98, 1.04, 0.98] : 1,
           }}
           transition={{
-            duration: listening ? 1.1 : 4,
-            repeat: listening ? Infinity : 0,
+            duration: listening ? 1.1 : thinking ? 0.8 : 3.6,
+            repeat: Infinity,
             ease: "easeInOut",
           }}
         />
@@ -70,62 +120,10 @@ export function JarvisOrb({
         {/* Mark-LVII command HUD ring */}
         <CommandHud state={state} load={load} />
 
-        {/* HUD tick ring (outer, slow) */}
-        <svg
-          viewBox="0 0 200 200"
-          className="orb-ring-slow absolute inset-2 size-[94%]"
-          aria-hidden
-        >
-          <circle
-            cx="100" cy="100" r="97" fill="none"
-            stroke="currentColor"
-            strokeWidth="1"
-            strokeDasharray="2 7"
-            className="text-primary/45"
-          />
-        </svg>
+        {/* the reactor itself */}
+        <canvas ref={canvasRef} className="absolute inset-0 size-full" aria-hidden />
 
-        {/* HUD arc segments — three fast arcs */}
-        <svg
-          viewBox="0 0 200 200"
-          className="orb-ring-reverse absolute inset-2 size-[94%]"
-          aria-hidden
-        >
-          <circle
-            cx="100" cy="100" r="88" fill="none"
-            stroke="currentColor"
-            strokeWidth="5"
-            strokeLinecap="round"
-            strokeDasharray="120 432"
-            className={cn(
-              "text-primary/70 transition-colors",
-              listening && "text-red-400/80",
-            )}
-          />
-          <circle
-            cx="100" cy="100" r="88" fill="none"
-            stroke="currentColor"
-            strokeWidth="3"
-            strokeLinecap="round"
-            strokeDasharray="50 502"
-            transform="rotate(150 100 100)"
-            className={cn(
-              "text-primary/45 transition-colors",
-              listening && "text-red-400/60",
-            )}
-          />
-          <circle
-            cx="100" cy="100" r="80" fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeDasharray="24 479"
-            transform="rotate(230 100 100)"
-            className="text-primary/35"
-          />
-        </svg>
-
-        {/* core — 3D gimbal reactor */}
+        {/* interactive overlay: click target + mic/speaking indicator */}
         <button
           type="button"
           aria-label="Toggle voice listening"
@@ -133,108 +131,23 @@ export function JarvisOrb({
           className="absolute inset-6 flex items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <motion.div
-            className="orb-gimbal relative size-full"
+            className="relative flex size-full items-center justify-center"
             animate={{
               scale: thinking
-                ? [1, 1.04, 1]
+                ? [1, 1.03, 1]
                 : listening
-                  ? [1, 1.07, 1]
+                  ? [1, 1.05, 1]
                   : speaking
-                    ? [1, 0.97, 1]
+                    ? [1, 0.98, 1]
                     : 1,
             }}
             transition={{
               duration: thinking ? 0.55 : listening ? 0.9 : 1.4,
-              repeat: thinking || listening ? Infinity : 0,
+              repeat: thinking || listening || speaking ? Infinity : 0,
               ease: "easeInOut",
             }}
           >
-            {/* glowing core ball */}
-            <div className="orb-core absolute inset-2 rounded-full" />
-
-            {/* 3D gimbal plates — three tilted coil rings counter-rotating */}
-            <svg
-              viewBox="0 0 100 100"
-              className="orb-gimbal-a absolute inset-0 size-full"
-              aria-hidden
-            >
-              <circle
-                cx="50" cy="50" r="47" fill="none"
-                stroke="white"
-                strokeWidth="1.6"
-                strokeDasharray="4 8"
-                opacity="0.5"
-              />
-            </svg>
-            <svg
-              viewBox="0 0 100 100"
-              className="orb-gimbal-b absolute inset-1 size-[92%]"
-              aria-hidden
-            >
-              <circle
-                cx="50" cy="50" r="47" fill="none"
-                stroke="white"
-                strokeWidth="1.2"
-                strokeDasharray="2 9"
-                opacity="0.4"
-              />
-            </svg>
-            <svg
-              viewBox="0 0 100 100"
-              className="orb-gimbal-c absolute inset-3 size-[82%]"
-              aria-hidden
-            >
-              <circle
-                cx="50" cy="50" r="47" fill="none"
-                stroke="white"
-                strokeWidth="0.9"
-                strokeDasharray="1.5 10"
-                opacity="0.3"
-              />
-            </svg>
-
-            {/* yawing equator ring — real depth wobble */}
-            <svg
-              viewBox="0 0 100 100"
-              className="orb-gimbal-yaw absolute inset-4 size-[75%]"
-              aria-hidden
-            >
-              <circle
-                cx="50" cy="50" r="48" fill="none"
-                stroke="white"
-                strokeWidth="1.4"
-                opacity="0.45"
-              />
-            </svg>
-
-            {/* hot plasma center + copper spokes (static, on the ball itself) */}
-            <svg
-              viewBox="0 0 100 100"
-              className="absolute inset-0 size-full"
-              aria-hidden
-            >
-              {Array.from({ length: 10 }, (_, i) => {
-                const a = (i * 36 * Math.PI) / 180;
-                return (
-                  <line
-                    key={i}
-                    x1={50 + 18 * Math.cos(a)}
-                    y1={50 + 18 * Math.sin(a)}
-                    x2={50 + 30 * Math.cos(a)}
-                    y2={50 + 30 * Math.sin(a)}
-                    stroke="white"
-                    strokeWidth="1.2"
-                    strokeLinecap="round"
-                    opacity="0.35"
-                  />
-                );
-              })}
-              <circle cx="50" cy="50" r="12" fill="white" opacity="0.28" />
-              <circle cx="45" cy="45" r="4" fill="white" opacity="0.75" />
-            </svg>
-
-            {/* equalizer bars when speaking */}
-            {speaking && (
+            {speaking ? (
               <div className="relative flex items-center justify-center gap-1.5">
                 {[0, 1, 2, 3, 4].map((i) => (
                   <span
@@ -247,20 +160,14 @@ export function JarvisOrb({
                   />
                 ))}
               </div>
-            )}
-            {/* mic icon otherwise */}
-            {!speaking && (
+            ) : (
               <span
                 className={cn(
-                  "relative flex size-12 items-center justify-center rounded-full bg-white/15 text-white backdrop-blur-sm transition-colors",
-                  listening && "bg-white/25",
+                  "relative flex size-10 items-center justify-center rounded-full bg-white/5 text-white/85 backdrop-blur-[2px] transition-colors",
+                  listening && "bg-red-500/15 text-red-50",
                 )}
               >
-                {listening ? (
-                  <Mic className="size-6" />
-                ) : (
-                  <MicOff className="size-6 opacity-90" />
-                )}
+                {listening ? <Mic className="size-5" /> : <MicOff className="size-5 opacity-80" />}
               </span>
             )}
           </motion.div>

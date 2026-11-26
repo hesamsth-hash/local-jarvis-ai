@@ -1,0 +1,43 @@
+name: Checks
+
+# Fast gate for every push and PR: lint, unit tests, production build.
+# The three platform builds (Windows installer, Python shell, Android APK) run
+# in their own workflows — this one is the quick "is it broken?" check.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch: # runnable manually from the Actions tab
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies (lockfile unchanged)
+        run: bun install --frozen-lockfile
+
+      # Non-blocking: `bun run lint` already reports ~70 errors in files that
+      # predate this workflow (Dashboard, vly-toolbar, older tests). It is kept
+      # visible here so new warnings still show up, without painting the build
+      # red until that debt is cleared.
+      - name: Lint (informational)
+        continue-on-error: true
+        run: bun run lint
+
+      - name: Unit tests
+        run: bun test
+
+      - name: Build the web UI
+        run: bun run build

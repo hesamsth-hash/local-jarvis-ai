@@ -6,7 +6,10 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "jarvis": "bun cli/jarvis.ts",
+    "jarvis:pull": "bun cli/jarvis.ts pull",
     "lint": "eslint .",
+    "test": "bun test",
     "format": "prettier --write .",
     "preview": "vite preview"
   },
@@ -75,8 +78,8 @@
     "zod": "^4.1.13"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.9.6",
     "@eslint/js": "^9.39.1",
+    "@tauri-apps/cli": "^2.9.6",
     "@types/node": "^24.10.1",
     "@types/react": "^19.2.7",
     "@types/react-dom": "^19.2.3",
