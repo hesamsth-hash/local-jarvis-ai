@@ -63,6 +63,19 @@ export function androidFsSupported(): boolean {
   return typeof window !== "undefined" && !!(window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
 }
 
+/** Delete into .jarvis-trash and report the exact entry name it landed in. */
+async function androidDelete(path: string): Promise<{ message: string; trashName: string }> {
+  const target = joinPath(DEFAULT_ROOT, path.replace(/^[/\\]+|[/\\]+$/g, ""));
+  const trash = `${DEFAULT_ROOT}/.jarvis-trash`;
+  const stamp = Date.now().toString(36);
+  const base = path.split("/").pop() || path;
+  const trashName = `${base}.${stamp}`;
+  await sh(
+    `mkdir -p ${shellQuote(trash)} && (mv ${shellQuote(target)} ${shellQuote(joinPath(trash, trashName))} || rm -rf ${shellQuote(target)})`,
+  );
+  return { message: `Deleted ${target} (backup kept in .jarvis-trash)`, trashName };
+}
+
 export const androidFs: FsBackend = {
   name: () => "Device storage (root)",
 
@@ -119,13 +132,25 @@ export const androidFs: FsBackend = {
   },
 
   async deletePath(path) {
-    const target = joinPath(DEFAULT_ROOT, path.replace(/^[/\\]+|[/\\]+$/g, ""));
+    return (await androidDelete(path)).message;
+  },
+
+  async deletePathWithUndo(path) {
+    return await androidDelete(path);
+  },
+
+  /** Restore the specific trash entry the user picked, not the newest one. */
+  async restoreDeleted(trashName, targetPath) {
+    if (!trashName || trashName.includes("/")) {
+      throw new Error("That backup name is not valid.");
+    }
     const trash = `${DEFAULT_ROOT}/.jarvis-trash`;
-    const stamp = Date.now().toString(36);
+    const src = joinPath(trash, trashName);
+    const dest = joinPath(DEFAULT_ROOT, targetPath.replace(/^[/\\]+/g, ""));
     await sh(
-      `mkdir -p ${shellQuote(trash)} && (mv ${shellQuote(target)} ${shellQuote(joinPath(trash, `${path.split("/").pop()}.${stamp}`))} || rm -rf ${shellQuote(target)})`,
+      `mkdir -p $(dirname ${shellQuote(dest)}) && mv ${shellQuote(src)} ${shellQuote(dest)}`,
     );
-    return `Deleted ${target} (backup kept in .jarvis-trash)`;
+    return `Restored ${targetPath}`;
   },
 
   async restoreLastDeleted() {

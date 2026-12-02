@@ -355,6 +355,9 @@ export default function Dashboard() {
                 onAutoSpeakChange={jarvis.setAutoSpeak}
                 askBeforeRisky={jarvis.askBeforeRisky}
                 onAskBeforeRiskyChange={jarvis.setAskBeforeRisky}
+                autoApprovedLog={jarvis.autoApprovedLog}
+                autoApprovedCount={jarvis.autoApprovedCount}
+                onUndoAutoApproved={(id) => jarvis.undoAutoApproved(id)}
                 onDownload={jarvis.loadEngines}
                 wakeSupported={jarvis.wakeWordSupported()}
                 wakeWord={jarvis.wakeWord}

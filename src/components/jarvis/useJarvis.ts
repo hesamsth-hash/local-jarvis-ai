@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 import { useMutation, useQuery } from "convex/react";
 import { api } from "@/convex/_generated/api";
 import {
@@ -41,6 +42,12 @@ import {
   type ModelInfo,
 } from "@/lib/jarvis/llm";
 import type { ToolContext, ToolResult } from "@/lib/jarvis/tools";
+import { CONVEX_ENABLED } from "@/lib/convex-mode";
+import {
+  loadAuditLog,
+  saveAuditLog,
+  type AuditEntry,
+} from "@/lib/jarvis/audit";
 import {
   listPlugins,
   removePlugin,
@@ -128,6 +135,48 @@ export function useJarvis() {
   // stopping to ask. Flip this on to get the confirmation dialog back.
   const [askBeforeRisky, setAskBeforeRisky] = useState(
     () => loadVoicePrefs().askBeforeRisky ?? false,
+  );
+
+  // ---------- auto-approval audit trail ----------
+  // Trust mode runs risky actions without a prompt; keep a short, persisted
+  // record so a wrong file move/delete stays visible and reversible.
+  const [autoApprovedLog, setAutoApprovedLog] = useState<AuditEntry[]>(() => loadAuditLog());
+
+  useEffect(() => {
+    saveAuditLog(autoApprovedLog);
+  }, [autoApprovedLog]);
+
+  const recordAutoApproved = useCallback(
+    (entry: Omit<AuditEntry, "id" | "at">) => {
+      setAutoApprovedLog((prev) =>
+        [{ ...entry, id: uid(), at: Date.now() }, ...prev].slice(0, 50),
+      );
+    },
+    [],
+  );
+
+  const undoAutoApproved = useCallback(
+    async (id: string): Promise<{ ok: boolean; message: string }> => {
+      const entry = autoApprovedLog.find((e) => e.id === id);
+      if (!entry) return { ok: false, message: "That action is no longer in the log." };
+      if (entry.undoneAt) return { ok: true, message: "That action was already undone." };
+      if (!entry.undo) {
+        return { ok: false, message: "That action can't be reversed automatically." };
+      }
+      const { undoFileOp } = await import("@/lib/jarvis/fs-tools");
+      const result = await undoFileOp(entry.undo);
+      // Only mark it undone when the filesystem actually put it back.
+      if (result.ok) {
+        setAutoApprovedLog((prev) =>
+          prev.map((e) => (e.id === id ? { ...e, undoneAt: Date.now() } : e)),
+        );
+        toast.success("Undo complete", { description: result.message });
+      } else {
+        toast.error("Undo failed", { description: result.message });
+      }
+      return result;
+    },
+    [autoApprovedLog],
   );
 
   // audio output/input device picks (the "Windows sound settings" of JARVIS)
@@ -229,8 +278,16 @@ export function useJarvis() {
   messagesRef.current = messages;
 
   const logCommand = useMutation(api.jarvis.logCommand);
-  const history = useQuery(api.jarvis.recentCommands, { limit: 12 });
-  const commandCount = useQuery(api.jarvis.commandCount);
+  // No deployment configured (local dev / native build): command history is a
+  // cloud-only extra, so skip it rather than retry a placeholder endpoint.
+  const history = useQuery(
+    api.jarvis.recentCommands,
+    CONVEX_ENABLED ? { limit: 12 } : "skip",
+  );
+  const commandCount = useQuery(
+    api.jarvis.commandCount,
+    CONVEX_ENABLED ? {} : "skip",
+  );
 
   const pushMessage = useCallback((m: ChatMessage) => {
     setMessages((prev) => {
@@ -951,8 +1008,10 @@ export function useJarvis() {
       desktop: isDesktop(),
       llm: llmRef.current,
       confirmAction,
+      trustMode: !askBeforeRisky,
+      onAutoApproved: recordAutoApproved,
     }),
-    [capture, notify, connectFolder, openExternal, confirmAction],
+    [capture, notify, connectFolder, openExternal, confirmAction, askBeforeRisky, recordAutoApproved],
   );
 
   // ---------- message handling ----------
@@ -1070,15 +1129,17 @@ export function useJarvis() {
           tool: result.tool,
           ok: result.ok,
         });
-        void logCommand({
-          input: text,
-          inputMode: mode,
-          intent: result.intent,
-          toolName: result.tool,
-          response: result.reply.slice(0, 500),
-          ok: result.ok,
-          createdAt: Date.now(),
-        }).catch(() => undefined);
+        if (CONVEX_ENABLED) {
+          void logCommand({
+            input: text,
+            inputMode: mode,
+            intent: result.intent,
+            toolName: result.tool,
+            response: result.reply.slice(0, 500),
+            ok: result.ok,
+            createdAt: Date.now(),
+          }).catch(() => undefined);
+        }
         if (result.refreshFs) await refreshFs(fsPath);
         if (result.navigate === "stop-listening") stopRecording();
         if (result.navigate === "start-listening") void beginListening();
@@ -1297,6 +1358,7 @@ export function useJarvis() {
     engines, loadEngines,
     voice, setVoice, speed, setSpeed, autoSpeak, setAutoSpeak,
     askBeforeRisky, setAskBeforeRisky,
+    autoApprovedLog, autoApprovedCount: autoApprovedLog.length, undoAutoApproved,
     // audio devices
     audioOutput, audioInput, voiceVolume,
     changeAudioOutput, changeAudioInput, changeVoiceVolume,

@@ -6,6 +6,7 @@ import {
   Palette,
   RefreshCw,
   ShieldCheck,
+  Undo2,
   Volume2,
 } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -28,6 +29,7 @@ import {
 } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
 import { VOICES } from "@/lib/jarvis/kokoro-tts";
+import type { AuditEntry } from "@/lib/jarvis/audit";
 import type { EngineLoadState } from "@/lib/jarvis/types";
 import { cn } from "@/lib/utils";
 
@@ -42,6 +44,10 @@ interface VoiceControlsProps {
   /** when false (default) risky actions run without a confirmation dialog */
   askBeforeRisky: boolean;
   onAskBeforeRiskyChange: (v: boolean) => void;
+  /** Actions trust mode ran without asking, newest first. */
+  autoApprovedLog: AuditEntry[];
+  autoApprovedCount: number;
+  onUndoAutoApproved: (id: string) => Promise<{ ok: boolean; message: string }>;
   onDownload: () => void;
   // voice modes
   wakeSupported: boolean;
@@ -112,6 +118,9 @@ export function VoiceControls({
   onAutoSpeakChange,
   askBeforeRisky,
   onAskBeforeRiskyChange,
+  autoApprovedLog,
+  autoApprovedCount,
+  onUndoAutoApproved,
   onDownload,
   wakeSupported,
   wakeWord,
@@ -127,6 +136,16 @@ export function VoiceControls({
   onTestAudio,
 }: VoiceControlsProps) {
   const anyLoading = engines.tts === "loading" || engines.stt === "loading";
+  const lastUndoable = autoApprovedLog.find((e) => e.undo && !e.undoneAt);
+  const [undoNote, setUndoNote] = useState<{ ok: boolean; message: string } | null>(null);
+
+  const handleUndo = async (id: string) => {
+    try {
+      setUndoNote(await onUndoAutoApproved(id));
+    } catch (e) {
+      setUndoNote({ ok: false, message: e instanceof Error ? e.message : "Undo failed." });
+    }
+  };
   const bothReady = engines.tts === "ready" && engines.stt === "ready";
   const [accent, setAccent] = useState(loadAccent);
 
@@ -418,6 +437,67 @@ export function VoiceControls({
           {askBeforeRisky ? "Ask" : "Auto"}
         </Button>
       </div>
+
+      {!askBeforeRisky && autoApprovedCount > 0 && (
+        <div className="space-y-2 rounded-lg bg-muted/50 px-3 py-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <p className="text-xs font-medium">
+                {autoApprovedCount} action{autoApprovedCount === 1 ? "" : "s"} auto-approved
+              </p>
+              <p className="text-[10px] text-muted-foreground">
+                Ran without asking — file moves and deletes can be undone.
+              </p>
+            </div>
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 shrink-0 gap-1.5 rounded-full px-3 text-xs"
+              disabled={!lastUndoable}
+              onClick={() => lastUndoable && void handleUndo(lastUndoable.id)}
+            >
+              <Undo2 className="size-3" />
+              Undo
+            </Button>
+          </div>
+          <details className="text-[10px] text-muted-foreground">
+            <summary className="cursor-pointer select-none">
+              Recent auto-approved actions
+            </summary>
+            <ul className="mt-1.5 space-y-1">
+              {autoApprovedLog.slice(0, 6).map((e) => (
+                <li key={e.id} className="flex items-start justify-between gap-2">
+                  <span className={cn("truncate", e.undoneAt && "line-through opacity-60")}>
+                    {e.title} — {e.detail.slice(0, 70)}
+                  </span>
+                  {e.undo && !e.undoneAt ? (
+                    <button
+                      type="button"
+                      className="shrink-0 underline hover:text-foreground"
+                      onClick={() => void handleUndo(e.id)}
+                    >
+                      undo
+                    </button>
+                  ) : e.undoneAt ? (
+                    <span className="shrink-0">undone</span>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          </details>
+          {undoNote && (
+            <p
+              className={cn(
+                "text-[10px]",
+                undoNote.ok ? "text-muted-foreground" : "text-destructive",
+              )}
+            >
+              {undoNote.ok ? "✓ " : "✕ "}
+              {undoNote.message}
+            </p>
+          )}
+        </div>
+      )}
 
       {/* Accent color — recolors the whole HUD instantly */}
       <div className="space-y-2.5">

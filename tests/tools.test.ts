@@ -112,4 +112,52 @@ describe("executeTool guards", () => {
       tool.handler = original;
     }
   });
+
+  test("trust mode logs an action that ran without a prompt", async () => {
+    const tool = findTool("open_app")!;
+    const original = tool.handler!;
+    tool.handler = async () => ({ ok: true, data: "launched" });
+    try {
+      const seen: { toolId: string; title: string; ok: boolean }[] = [];
+      const r = await executeTool(
+        "open_app",
+        "notepad",
+        makeCtx({
+          confirmAction: async () => true,
+          trustMode: true,
+          onAutoApproved: (e) =>
+            seen.push({ toolId: e.toolId, title: e.title, ok: e.ok }),
+        }),
+      );
+      expect(r.ok).toBe(true);
+      expect(seen).toHaveLength(1);
+      expect(seen[0]!.toolId).toBe("open_app");
+      expect(seen[0]!.ok).toBe(true);
+    } finally {
+      tool.handler = original;
+    }
+  });
+
+  test("an action the user approved is not logged as auto-approved", async () => {
+    const tool = findTool("open_app")!;
+    const original = tool.handler!;
+    tool.handler = async () => ({ ok: true, data: "launched" });
+    try {
+      let logged = 0;
+      await executeTool(
+        "open_app",
+        "notepad",
+        makeCtx({
+          confirmAction: async () => true,
+          trustMode: false,
+          onAutoApproved: () => {
+            logged += 1;
+          },
+        }),
+      );
+      expect(logged).toBe(0);
+    } finally {
+      tool.handler = original;
+    }
+  });
 });

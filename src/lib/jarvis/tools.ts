@@ -4,6 +4,7 @@ import {
   ensureRootForCommand,
   isAndroid,
 } from "./desktop-bridge";
+import { consumeFileUndo } from "./fs-tools";
 
 // Tool registry — every JARVIS capability, grouped by category.
 // Browser-executable tools are implemented here; OS-level tools get REAL
@@ -31,6 +32,16 @@ export interface ToolContext {
   llm: import("./llm").LlmConfig;
   /** Interface-issued approval for actions with destructive or system side effects. */
   confirmAction?: (title: string, detail: string) => Promise<boolean>;
+  /** True when risky actions are auto-approved (trust mode). */
+  trustMode?: boolean;
+  /** Called after a dangerous action ran without asking, for the audit trail. */
+  onAutoApproved?: (entry: {
+    toolId: string;
+    title: string;
+    detail: string;
+    ok: boolean;
+    undo?: import("./audit").FileUndo;
+  }) => void;
 }
 
 export interface ToolCategory {
@@ -1079,14 +1090,20 @@ export async function executeTool(
   // Dangerous tools pause here and ask the user. The question text is built
   // from the concrete tool + args (describeDangerousAction), so whatever the
   // model chose is what gets described — nothing scripted, nothing assumed.
-  if (tool.dangerous && ctx.confirmAction) {
-    const { title, detail } = describeDangerousAction(id, arg);
-    const allowed = await ctx.confirmAction(title, detail).catch(() => false);
-    if (!allowed) {
-      return {
-        ok: false,
-        data: `Cancelled — the user did not approve "${title}". Do not retry the same action; ask the user what they'd like instead.`,
-      };
+  let autoApproved = false;
+  let danger: { title: string; detail: string } | null = null;
+  if (tool.dangerous) {
+    danger = describeDangerousAction(id, arg);
+    if (ctx.confirmAction) {
+      const allowed = await ctx.confirmAction(danger.title, danger.detail).catch(() => false);
+      if (!allowed) {
+        return {
+          ok: false,
+          data: `Cancelled — the user did not approve "${danger.title}". Do not retry the same action; ask the user what they'd like instead.`,
+        };
+      }
+      // Only a call that ran WITHOUT prompting counts as auto-approved.
+      autoApproved = ctx.trustMode === true;
     }
   }
   // Android: re-verify root RIGHT before a root-gated action runs. KernelSU
@@ -1099,12 +1116,27 @@ export async function executeTool(
       return { ok: false, data: root.message ?? "Root access isn't available right now." };
     }
   }
+  // Drop any launch handle left over from a non-tool file action before this one runs.
+  consumeFileUndo();
+  let result: ToolResult;
   try {
-    return await tool.handler(arg, ctx);
+    result = await tool.handler(arg, ctx);
   } catch (e) {
-    return {
+    result = {
       ok: false,
       data: e instanceof Error ? e.message : "Tool execution failed.",
     };
   }
+  // Drain the undo handle on every call so it can't attach to a later action.
+  const undo = consumeFileUndo();
+  if (autoApproved && danger) {
+    ctx.onAutoApproved?.({
+      toolId: id,
+      title: danger.title,
+      detail: danger.detail,
+      ok: result.ok,
+      undo: result.ok ? (undo ?? undefined) : undefined,
+    });
+  }
+  return result;
 }

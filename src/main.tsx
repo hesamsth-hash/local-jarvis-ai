@@ -11,6 +11,7 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router";
 import "./index.css";
 import "./types/global.d.ts";
+import { CONVEX_ENABLED } from "@/lib/convex-mode";
 import { initPwa } from "@/lib/pwa";
 import { initTheme } from "@/lib/jarvis/theme";
 
@@ -26,6 +27,10 @@ const NotFound = lazy(() => import("./pages/NotFound.tsx"));
 const IS_NATIVE =
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
+// Native builds and plain `bun run dev` (no VITE_CONVEX_URL) have no account
+// system: the console is local-only, so skip the landing/auth gate entirely.
+const LOCAL_ONLY = IS_NATIVE || !CONVEX_ENABLED;
+
 // Simple loading fallback for route transitions
 function RouteLoading() {
   return (
@@ -36,10 +41,10 @@ function RouteLoading() {
 }
 
 const convex = new ConvexReactClient(
+  // No deployment configured? A placeholder keeps the client constructible
+  // (history sync just stays offline instead of crashing the whole console).
   ((import.meta.env.VITE_CONVEX_URL as string | undefined) ??
-    // CI-built native apps have no .env — a placeholder keeps the client
-    // constructible (history sync just stays offline instead of crashing).
-    (IS_NATIVE ? "https://convex.placeholder.invalid" : undefined)) as string,
+    "https://convex.placeholder.invalid") as string,
 );
 
 
@@ -88,11 +93,11 @@ createRoot(document.getElementById("root")!).render(
           <RouteSyncer />
           <Suspense fallback={<RouteLoading />}>
             <Routes>
-              <Route path="/" element={IS_NATIVE ? <Navigate to="/dashboard" replace /> : <LandingGate />} />
+              <Route path="/" element={LOCAL_ONLY ? <Navigate to="/dashboard" replace /> : <LandingGate />} />
               <Route
                 path="/auth"
                 element={
-                  IS_NATIVE ? (
+                  LOCAL_ONLY ? (
                     // No cloud sign-in in the local apps — straight in.
                     <Navigate to="/dashboard" replace />
                   ) : (
@@ -103,7 +108,7 @@ createRoot(document.getElementById("root")!).render(
               <Route
                 path="/dashboard"
                 element={
-                  IS_NATIVE ? (
+                  LOCAL_ONLY ? (
                     <Dashboard />
                   ) : (
                     <RequireAuth>

@@ -24,6 +24,13 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
 
+      # Gradle 8.x cannot parse Java 25 class files ("Unsupported class file
+      # major version 69"), which the runner now defaults to. Pin JDK 17.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
       - name: Install frontend dependencies
         run: bun install --frozen-lockfile
 

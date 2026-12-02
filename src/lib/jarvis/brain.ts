@@ -3,6 +3,7 @@
 //  2. Local LLM + tool registry (Ollama / Kobold / LM Studio) when connected
 
 import {
+  consumeFileUndo,
   deletePath,
   exists,
   listDir,
@@ -427,6 +428,12 @@ export async function runBrain(
       return { reply: "Cancelled — nothing was deleted.", intent: "fs.delete", ok: false };
     }
     const reply = await deletePath(path);
+    auditFsAction(
+      deps.toolCtx,
+      "Delete local file",
+      `JARVIS deleted "${path}" (moved to the undoable trash) without asking.`,
+      true,
+    );
     return { reply, intent: "fs.delete", tool: "fs-tools", ok: true, refreshFs: true };
   }
 
@@ -442,6 +449,12 @@ export async function runBrain(
     } else {
       reply = await renamePath(from, to);
     }
+    auditFsAction(
+      deps.toolCtx,
+      isMove ? "Move file" : "Rename file",
+      `JARVIS ${isMove ? "moved" : "renamed"} "${from}" to "${to}" without asking.`,
+      true,
+    );
     return {
       reply,
       intent: isMove ? "fs.move" : "fs.rename",
@@ -642,6 +655,28 @@ function stringifyArgs(args: Record<string, unknown>): string {
   if (values.length > 0) return values.join(" ");
   const first = Object.values(args)[0];
   return first === undefined ? "" : String(first);
+}
+
+/**
+ * Trust mode runs file operations without prompting; record them in the audit
+ * trail (with the undo handle the fs layer just produced) so they stay
+ * reversible. Anything the user explicitly approved is deliberately not logged.
+ */
+function auditFsAction(
+  ctx: ToolContext | undefined,
+  title: string,
+  detail: string,
+  ok: boolean,
+) {
+  const undo = consumeFileUndo();
+  if (ctx?.trustMode !== true) return;
+  ctx.onAutoApproved?.({
+    toolId: "fs-tools",
+    title,
+    detail,
+    ok,
+    undo: ok ? (undo ?? undefined) : undefined,
+  });
 }
 
 function needConnection(action: string): BrainResult {

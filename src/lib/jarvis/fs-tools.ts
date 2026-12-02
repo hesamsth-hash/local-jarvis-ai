@@ -4,6 +4,7 @@
 // (see android-fs.ts) takes over because the webview has no folder picker.
 
 import type { FsEntryView } from "./types";
+import type { FileUndo } from "./audit";
 
 /** Minimal interface both backends (browser handles / Android shell) implement. */
 export interface FsBackend {
@@ -14,6 +15,10 @@ export interface FsBackend {
   renamePath(from: string, to: string): Promise<string>;
   movePath(from: string, toDir: string): Promise<string>;
   deletePath(path: string): Promise<string>;
+  /** Delete and report the trash entry name so it can be restored precisely. */
+  deletePathWithUndo?(path: string): Promise<{ message: string; trashName: string }>;
+  /** Restore ONE named trash entry to its original path. */
+  restoreDeleted?(trashName: string, targetPath: string): Promise<string>;
   restoreLastDeleted(): Promise<string>;
   exists(path: string): Promise<boolean>;
   name(): string | null;
@@ -24,6 +29,53 @@ export interface FsBackend {
 }
 
 let androidBackend: FsBackend | null = null;
+
+// Last file operation that can be reversed. The tool executor drains this
+// after a dangerous call and attaches it to the auto-approval audit entry.
+let lastFileOp: FileUndo | null = null;
+
+/** Take (and clear) the undo handle for the most recent file operation. */
+export function consumeFileUndo(): FileUndo | null {
+  const op = lastFileOp;
+  lastFileOp = null;
+  return op;
+}
+
+export interface UndoResult {
+  ok: boolean;
+  message: string;
+}
+
+/** Reverse a recorded file operation (delete behind .jarvis-trash, or a move). */
+export async function undoFileOp(op: FileUndo): Promise<UndoResult> {
+  lastFileOp = null;
+  try {
+    if (androidBackend) {
+      if (op.kind === "delete") {
+        // Restore the exact entry that was deleted, not whatever is newest.
+        if (op.trashName && androidBackend.restoreDeleted) {
+          return { ok: true, message: await androidBackend.restoreDeleted(op.trashName, op.from) };
+        }
+        return { ok: true, message: await androidBackend.restoreLastDeleted() };
+      }
+      if (!op.to) return { ok: false, message: "Nothing left to undo for that action." };
+      return { ok: true, message: await androidBackend.renamePath(op.to, op.from) };
+    }
+    if (op.kind === "delete") {
+      if (!op.trashName) {
+        return { ok: false, message: "That delete left no recoverable backup." };
+      }
+      return { ok: true, message: await restoreTrashEntry(op.trashName, op.from) };
+    }
+    if (!op.to) return { ok: false, message: "Nothing left to undo for that action." };
+    return { ok: true, message: await renamePath(op.to, op.from) };
+  } catch (e) {
+    return {
+      ok: false,
+      message: e instanceof Error ? e.message : "Undo failed — the backup may already be gone.",
+    };
+  }
+}
 
 /** Register the Android shell backend (rooted device) as the active filesystem. */
 export function setBackend(b: FsBackend | null) {
@@ -488,7 +540,11 @@ export async function makeDir(path: string): Promise<string> {
 }
 
 export async function renamePath(from: string, to: string): Promise<string> {
-  if (androidBackend) return androidBackend.renamePath(from, to);
+  if (androidBackend) {
+    const message = await androidBackend.renamePath(from, to);
+    lastFileOp = { kind: "rename", from, to };
+    return message;
+  }
   const src = await resolveDir(from);
   const dest = await resolveDir(to);
   const isDir = await isDirectory(from);
@@ -505,13 +561,19 @@ export async function renamePath(from: string, to: string): Promise<string> {
     await w.close();
     await src.dir.removeEntry(src.name);
   }
+  lastFileOp = { kind: "rename", from, to };
   return `Renamed ${from} → ${to}`;
 }
 
 export async function movePath(from: string, toDir: string): Promise<string> {
-  if (androidBackend) return androidBackend.movePath(from, toDir);
   const name = from.split(/[\\/]+/).pop() ?? from;
-  return await renamePath(from, `${toDir.replace(/[/\\]+$/, "")}/${name}`);
+  const to = `${toDir.replace(/[/\\]+$/, "")}/${name}`;
+  if (androidBackend) {
+    const message = await androidBackend.movePath(from, toDir);
+    lastFileOp = { kind: "rename", from, to };
+    return message;
+  }
+  return await renamePath(from, to);
 }
 
 async function copyDirectory(
@@ -545,34 +607,48 @@ async function isDirectory(path: string): Promise<boolean> {
 
 /** Trash-style delete: move into a hidden .jarvis-trash folder (undo-able). */
 export async function deletePath(path: string): Promise<string> {
-  if (androidBackend) return androidBackend.deletePath(path);
+  if (androidBackend) {
+    const res = androidBackend.deletePathWithUndo
+      ? await androidBackend.deletePathWithUndo(path)
+      : { message: await androidBackend.deletePath(path), trashName: "" };
+    lastFileOp = res.trashName
+      ? { kind: "delete", from: path, trashName: res.trashName }
+      : { kind: "delete", from: path };
+    return res.message;
+  }
   const { dir, name } = await resolveDir(path);
   const isDir = await isDirectory(path);
+  const stamp = Date.now().toString(36);
+  const trashName = `${name}.${stamp}`;
+  let trashed = false;
   try {
     const trash = await root().getDirectoryHandle(".jarvis-trash", {
       create: true,
     });
-    const stamp = Date.now().toString(36);
     if (isDir) {
-      const destDir = await trash.getDirectoryHandle(`${name}.${stamp}`, {
+      const destDir = await trash.getDirectoryHandle(trashName, {
         create: true,
       });
       await copyDirectory(dir, destDir);
     } else {
       const fh = await dir.getFileHandle(name);
       const file = await fh.getFile();
-      const destFile = await trash.getFileHandle(`${name}.${stamp}`, {
+      const destFile = await trash.getFileHandle(trashName, {
         create: true,
       });
       const w = await destFile.createWritable();
       await w.write(await file.arrayBuffer());
       await w.close();
     }
+    trashed = true;
   } catch {
     // trash is best-effort; continue with delete
   }
   await dir.removeEntry(name, { recursive: isDir });
-  return `Deleted ${path} (kept a backup in .jarvis-trash)`;
+  lastFileOp = trashed ? { kind: "delete", from: path, trashName } : null;
+  return trashed
+    ? `Deleted ${path} (kept a backup in .jarvis-trash — say "undo" to restore it)`
+    : `Deleted ${path}`;
 }
 
 export async function restoreLastDeleted(): Promise<string> {
@@ -602,6 +678,32 @@ export async function restoreLastDeleted(): Promise<string> {
     return `Restored ${base}`;
   }
   return "Trash is empty — nothing to restore.";
+}
+
+/** Restore ONE specific trash entry back to an original path. */
+async function restoreTrashEntry(trashName: string, targetPath: string): Promise<string> {
+  const trash = await root().getDirectoryHandle(".jarvis-trash");
+  let isDir = false;
+  let entry: FileSystemFileHandle | FileSystemDirectoryHandle;
+  try {
+    entry = await trash.getFileHandle(trashName);
+  } catch {
+    entry = await trash.getDirectoryHandle(trashName);
+    isDir = true;
+  }
+  const { dir, name } = await resolveDir(targetPath, true);
+  if (isDir) {
+    const destDir = await dir.getDirectoryHandle(name, { create: true });
+    await copyDirectory(entry as FileSystemDirectoryHandle, destDir);
+  } else {
+    const file = await (entry as FileSystemFileHandle).getFile();
+    const destFile = await dir.getFileHandle(name, { create: true });
+    const w = await destFile.createWritable();
+    await w.write(await file.arrayBuffer());
+    await w.close();
+  }
+  await trash.removeEntry(trashName, { recursive: isDir });
+  return `Restored ${targetPath}`;
 }
 
 export async function exists(path: string): Promise<boolean> {
