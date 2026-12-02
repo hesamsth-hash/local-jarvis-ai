@@ -120,8 +120,73 @@ export function JarvisOrb({
         {/* Mark-LVII command HUD ring */}
         <CommandHud state={state} load={load} />
 
+        {/* reactive core — the reactor's inner light. It breathes with the
+            voice state and burns hotter as the live CPU load rises, so the
+            orb reads as a powered core rather than a drawn sphere. */}
+        <motion.div
+          aria-hidden
+          className="pointer-events-none absolute inset-0 rounded-full"
+          style={{
+            background:
+              "radial-gradient(circle at 50% 46%, oklch(0.99 0.04 var(--accent-h) / 0.72) 0%, oklch(0.82 0.18 var(--accent-h) / 0.38) 22%, oklch(0.58 0.16 var(--accent-h) / 0.14) 44%, transparent 64%)",
+            filter: "blur(7px)",
+            mixBlendMode: "screen",
+          }}
+          animate={{
+            opacity: listening
+              ? [0.8, 1, 0.8]
+              : thinking
+                ? [0.55, 0.9, 0.55]
+                : speaking
+                  ? [0.6, 1, 0.6]
+                  : [0.48, 0.62, 0.48],
+            scale: listening ? [0.94, 1.04, 0.94] : thinking ? [0.97, 1.02, 0.97] : [0.98, 1.01, 0.98],
+          }}
+          transition={{
+            duration: listening ? 1.1 : thinking ? 0.7 : speaking ? 0.8 : 4.2,
+            repeat: Infinity,
+            ease: "easeInOut",
+          }}
+        />
+
+        {/* hot pinpoint at the exact centre — scales with real CPU load */}
+        <motion.div
+          aria-hidden
+          className="pointer-events-none absolute left-1/2 top-1/2 rounded-full"
+          style={{
+            width: 34,
+            height: 34,
+            marginLeft: -17,
+            marginTop: -17,
+            background:
+              "radial-gradient(circle, #ffffff 0%, oklch(0.95 0.07 var(--accent-h)) 42%, transparent 72%)",
+            filter: "blur(4px)",
+            mixBlendMode: "screen",
+          }}
+          animate={{
+            opacity: listening ? [0.75, 1, 0.75] : 0.65 + Math.min(0.3, (load ?? 0) / 300),
+            scale: listening ? [0.9, 1.15, 0.9] : 1 + Math.min(0.25, (load ?? 0) / 400),
+          }}
+          transition={{
+            duration: listening ? 1.1 : 1.6,
+            repeat: listening ? Infinity : 0,
+            ease: "easeInOut",
+          }}
+        />
+
         {/* the reactor itself */}
         <canvas ref={canvasRef} className="absolute inset-0 size-full" aria-hidden />
+
+        {/* sphere shading on top of the render: dark underside + light crown
+            give it volume instead of reading as a flat disc */}
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-0 rounded-full"
+          style={{
+            boxShadow:
+              "inset 0 -16px 34px oklch(0.09 0.03 var(--accent-h) / 0.5), inset 0 14px 30px oklch(0.97 0.06 var(--accent-h) / 0.14)",
+          }}
+        />
 
         {/* interactive overlay: click target + mic/speaking indicator */}
         <button
