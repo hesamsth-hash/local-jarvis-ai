@@ -5,6 +5,7 @@ import {
   Mic,
   Palette,
   RefreshCw,
+  ShieldCheck,
   Volume2,
 } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -38,6 +39,9 @@ interface VoiceControlsProps {
   onVoiceChange: (v: string) => void;
   onSpeedChange: (v: number) => void;
   onAutoSpeakChange: (v: boolean) => void;
+  /** when false (default) risky actions run without a confirmation dialog */
+  askBeforeRisky: boolean;
+  onAskBeforeRiskyChange: (v: boolean) => void;
   onDownload: () => void;
   // voice modes
   wakeSupported: boolean;
@@ -106,6 +110,8 @@ export function VoiceControls({
   onVoiceChange,
   onSpeedChange,
   onAutoSpeakChange,
+  askBeforeRisky,
+  onAskBeforeRiskyChange,
   onDownload,
   wakeSupported,
   wakeWord,
@@ -387,6 +393,29 @@ export function VoiceControls({
         >
           <Mic className="size-3" />
           {autoSpeak ? "On" : "Off"}
+        </Button>
+      </div>
+
+      <div className="flex items-center justify-between rounded-lg bg-muted/50 px-3 py-2.5">
+        <div>
+          <p className="text-xs font-medium">Ask before risky actions</p>
+          <p className="text-[10px] text-muted-foreground">
+            {askBeforeRisky
+              ? "Confirmation dialog for deletes, writes and shell"
+              : "Just acts — no permission prompts"}
+          </p>
+        </div>
+        <Button
+          size="sm"
+          variant={askBeforeRisky ? "default" : "outline"}
+          className={cn(
+            "h-7 gap-1.5 rounded-full px-3 text-xs",
+            !askBeforeRisky && "text-muted-foreground",
+          )}
+          onClick={() => onAskBeforeRiskyChange(!askBeforeRisky)}
+        >
+          <ShieldCheck className="size-3" />
+          {askBeforeRisky ? "Ask" : "Auto"}
         </Button>
       </div>
 

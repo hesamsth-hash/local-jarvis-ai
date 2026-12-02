@@ -1,6 +1,11 @@
 // Kokoro TTS engine — 82M-param text-to-speech running 100% locally via WASM.
 // The library and model are lazy-loaded on demand (first "Download engines"
 // click or first command), keeping the app's first paint fast.
+//
+// Latency: synthesising a whole reply before playing it meant seconds of
+// silence (every sentence's audio waiting on the last one). The reply is now
+// synthesised sentence by sentence: the first chunk starts playing as soon as
+// it is ready, and the next one is generated while the current one is audible.
 
 import type { LoadedProgress } from "./types";
 import { routeElementTo } from "./audio-devices";
@@ -38,11 +43,41 @@ export interface SpeakHandle {
   stop: () => void;
 }
 
+const MAX_CHUNK = 220;
+
+/**
+ * Split a reply into speakable sentences, merging short ones so the first
+ * chunk is substantial enough to sound natural. A sentence longer than the
+ * limit is kept whole rather than cut mid-word.
+ */
+export function splitForSpeech(text: string, max = MAX_CHUNK): string[] {
+  const flat = text.replace(/\s+/g, " ").trim();
+  if (!flat) return [];
+  const parts = flat.match(/[^.!?…]+[.!?…]+["')\]]?|[^.!?…]+$/g) ?? [flat];
+  const chunks: string[] = [];
+  let buffer = "";
+  for (const raw of parts) {
+    const part = raw.trim();
+    if (!part) continue;
+    const joined = buffer ? `${buffer} ${part}` : part;
+    if (joined.length <= max) {
+      buffer = joined;
+    } else {
+      if (buffer) chunks.push(buffer);
+      buffer = part;
+    }
+  }
+  if (buffer) chunks.push(buffer);
+  return chunks.length > 0 ? chunks : [flat];
+}
+
 class TtsEngine {
   private tts: KokoroInstance | null = null;
   private loading: Promise<KokoroInstance> | null = null;
   private currentAudio: HTMLAudioElement | null = null;
   private currentUrl: string | null = null;
+  /** Bumped by every speak()/stop() so a superseded pipeline can bail out. */
+  private generation = 0;
   onStateChange: ((speaking: boolean) => void) | null = null;
   /** Last playback error, surfaced in the UI (blank = healthy). */
   lastError: string | null = null;
@@ -87,6 +122,22 @@ class TtsEngine {
     return this.loading;
   }
 
+  /** Silence whatever is playing and release its object URL. */
+  private halt() {
+    if (this.currentAudio) {
+      const el = this.currentAudio;
+      el.onended = null;
+      el.onpause = null;
+      el.pause();
+      this.currentAudio = null;
+    }
+    if (this.currentUrl) {
+      URL.revokeObjectURL(this.currentUrl);
+      this.currentUrl = null;
+    }
+    this.onStateChange?.(false);
+  }
+
   async speak(
     text: string,
     voice: string,
@@ -95,59 +146,100 @@ class TtsEngine {
     volume?: number,
   ): Promise<SpeakHandle | null> {
     if (!this.tts) return null;
+    const tts = this.tts;
     const clipped = text.length > 900 ? `${text.slice(0, 900)}…` : text;
-    try {
-      const audio = (await this.tts.generate(clipped, {
+    const chunks = splitForSpeech(clipped);
+    if (chunks.length === 0) return null;
+
+    const generation = ++this.generation;
+    this.halt();
+    const alive = () => generation === this.generation;
+
+    const synthesize = async (chunk: string): Promise<Blob> => {
+      const audio = (await tts.generate(chunk, {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         voice: voice as any,
         speed,
       })) as unknown as RawAudioLike;
-      const blob = audio.toBlob();
-      if (this.currentUrl) URL.revokeObjectURL(this.currentUrl);
-      this.currentUrl = URL.createObjectURL(blob);
-      const el = new Audio(this.currentUrl);
-      routeElementTo(el, outputDeviceId, volume);
-      this.currentAudio = el;
-      el.onended = () => {
-        this.currentAudio = null;
-        this.onStateChange?.(false);
-      };
-      this.onStateChange?.(true);
-      try {
-        await el.play();
-        this.lastError = null;
-      } catch (playErr) {
-        // Chromium refuses .play() without a user gesture — say so instead of
-        // dying silently, and let a plain retry (user click) succeed.
-        this.onStateChange?.(false);
-        this.lastError =
-          playErr instanceof Error && /gesture|activation/i.test(playErr.message)
-            ? "Autoplay was blocked — click anywhere, then tap Test voice again."
-            : `Playback failed: ${playErr instanceof Error ? playErr.message : "unknown"}`;
-        console.error("TTS play failed:", playErr);
-        return null;
+      return audio.toBlob();
+    };
+
+    try {
+      // Kick off the first sentence immediately; later ones are generated
+      // while the previous one is playing.
+      let next: Promise<Blob> | null = synthesize(chunks[0]!);
+
+      for (let i = 0; i < chunks.length; i++) {
+        if (!alive() || !next) break;
+        const blob = await next;
+        next = null;
+        if (!alive()) break;
+
+        const url = URL.createObjectURL(blob);
+        this.currentUrl = url;
+        const el = new Audio(url);
+        routeElementTo(el, outputDeviceId, volume);
+        this.currentAudio = el;
+        this.onStateChange?.(true);
+
+        // Start synthesising the following sentence while this one plays.
+        if (i + 1 < chunks.length) next = synthesize(chunks[i + 1]!);
+
+        try {
+          await el.play();
+          this.lastError = null;
+        } catch (playErr) {
+          // Chromium refuses .play() without a user gesture — say so instead of
+          // dying silently, and let a plain retry (user click) succeed.
+          this.onStateChange?.(false);
+          this.lastError =
+            playErr instanceof Error && /gesture|activation/i.test(playErr.message)
+              ? "Autoplay was blocked — click anywhere, then tap Test voice again."
+              : `Playback failed: ${playErr instanceof Error ? playErr.message : "unknown"}`;
+          console.error("TTS play failed:", playErr);
+          this.halt();
+          return null;
+        }
+
+        await new Promise<void>((resolve) => {
+          el.onended = () => resolve();
+          // stop() pauses the element: unblock the loop so it can exit.
+          el.onpause = () => {
+            if (!alive()) resolve();
+          };
+        });
+
+        el.onended = null;
+        el.onpause = null;
+        if (this.currentAudio === el) this.currentAudio = null;
+        if (this.currentUrl === url) {
+          URL.revokeObjectURL(url);
+          this.currentUrl = null;
+        }
       }
+
+      if (alive() && !this.currentAudio) this.onStateChange?.(false);
+
       return {
         stop: () => {
-          el.pause();
-          this.currentAudio = null;
-          this.onStateChange?.(false);
+          // A newer speak() already owns the engine — don't cut it short.
+          if (generation !== this.generation) return;
+          this.generation++;
+          this.halt();
         },
       };
     } catch (e) {
       console.error("TTS speak failed:", e);
       this.onStateChange?.(false);
       this.lastError = e instanceof Error ? e.message : "Speech generation failed";
+      if (generation === this.generation) this.halt();
       return null;
     }
   }
 
   stop() {
-    if (this.currentAudio) {
-      this.currentAudio.pause();
-      this.currentAudio = null;
-      this.onStateChange?.(false);
-    }
+    this.generation++;
+    this.halt();
   }
 }
 

@@ -8,6 +8,7 @@
     "build": "tsc -b && vite build",
     "jarvis": "bun cli/jarvis.ts",
     "jarvis:pull": "bun cli/jarvis.ts pull",
+    "llm:check": "bun scripts/llm-check.ts",
     "lint": "eslint .",
     "test": "bun test",
     "format": "prettier --write .",

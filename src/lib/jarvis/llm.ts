@@ -150,6 +150,14 @@ export const PRESETS: {
     hint: "paste your Fireworks API key below — fastest hosted open-source models",
     cloud: true,
   },
+  {
+    id: "cerebras",
+    label: "Cerebras ⚡ cloud",
+    provider: "openai-compatible",
+    url: "https://api.cerebras.ai/v1",
+    hint: "paste your Cerebras API key below — wafer-scale inference, fastest token throughput",
+    cloud: true,
+  },
 ];
 
 export interface ModelInfo {

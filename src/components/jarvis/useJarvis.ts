@@ -81,6 +81,8 @@ interface VoicePrefs {
   voice?: string;
   speed?: number;
   autoSpeak?: boolean;
+  /** When true, risky tool calls ask first. Default false = act directly. */
+  askBeforeRisky?: boolean;
 }
 
 function loadVoicePrefs(): VoicePrefs {
@@ -121,6 +123,11 @@ export function useJarvis() {
   const [speed, setSpeed] = useState(() => loadVoicePrefs().speed ?? 1);
   const [autoSpeak, setAutoSpeak] = useState(
     () => loadVoicePrefs().autoSpeak ?? true,
+  );
+  // Trust mode is the default: JARVIS runs shell/file/control actions without
+  // stopping to ask. Flip this on to get the confirmation dialog back.
+  const [askBeforeRisky, setAskBeforeRisky] = useState(
+    () => loadVoicePrefs().askBeforeRisky ?? false,
   );
 
   // audio output/input device picks (the "Windows sound settings" of JARVIS)
@@ -269,12 +276,12 @@ export function useJarvis() {
   // persist voice prefs (voice pick + speed + auto-speak survive restarts)
   useEffect(() => {
     try {
-      const prefs: VoicePrefs = { voice, speed, autoSpeak };
+      const prefs: VoicePrefs = { voice, speed, autoSpeak, askBeforeRisky };
       localStorage.setItem(VOICE_KEY, JSON.stringify(prefs));
     } catch {
       // ignore
     }
-  }, [voice, speed, autoSpeak]);
+  }, [voice, speed, autoSpeak, askBeforeRisky]);
 
   // ---------- session continuity: welcome-back + briefing ----------
   const bootGapRef = useRef<number | null | undefined>(undefined);
@@ -643,11 +650,17 @@ export function useJarvis() {
     resolve: (ok: boolean) => void;
   } | null>(null);
 
-  const confirmAction = useCallback((title: string, detail: string) => {
-    return new Promise<boolean>((resolve) => {
-      setConfirmState({ open: true, title, detail, resolve });
-    });
-  }, []);
+  const confirmAction = useCallback(
+    (title: string, detail: string) => {
+      // Trust mode (default): run it. Only prompt when the user asked to be
+      // prompted, so nothing silently changes for someone who enabled the gate.
+      if (!askBeforeRisky) return Promise.resolve(true);
+      return new Promise<boolean>((resolve) => {
+        setConfirmState({ open: true, title, detail, resolve });
+      });
+    },
+    [askBeforeRisky],
+  );
 
   const settleConfirm = useCallback((ok: boolean) => {
     setConfirmState((current) => {
@@ -1283,6 +1296,7 @@ export function useJarvis() {
     messages, input, setInput, submit, busy, voiceState,
     engines, loadEngines,
     voice, setVoice, speed, setSpeed, autoSpeak, setAutoSpeak,
+    askBeforeRisky, setAskBeforeRisky,
     // audio devices
     audioOutput, audioInput, voiceVolume,
     changeAudioOutput, changeAudioInput, changeVoiceVolume,

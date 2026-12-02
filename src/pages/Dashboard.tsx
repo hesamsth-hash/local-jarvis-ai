@@ -353,6 +353,8 @@ export default function Dashboard() {
                 onVoiceChange={jarvis.setVoice}
                 onSpeedChange={jarvis.setSpeed}
                 onAutoSpeakChange={jarvis.setAutoSpeak}
+                askBeforeRisky={jarvis.askBeforeRisky}
+                onAskBeforeRiskyChange={jarvis.setAskBeforeRisky}
                 onDownload={jarvis.loadEngines}
                 wakeSupported={jarvis.wakeWordSupported()}
                 wakeWord={jarvis.wakeWord}
