@@ -12,6 +12,8 @@ interface JarvisOrbProps {
   /** Live desktop CPU load 0–100, streamed by the native bridge (optional). */
   load?: number | null;
   onToggleListen?: () => void;
+  /** "hero" renders the console's main sphere much larger, for the centred layout. */
+  size?: "default" | "hero";
   className?: string;
 }
 
@@ -49,6 +51,7 @@ export function JarvisOrb({
   enginesReady,
   load = null,
   onToggleListen,
+  size = "default",
   className,
 }: JarvisOrbProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -97,13 +100,18 @@ export function JarvisOrb({
       className={cn("orb-state-hue flex flex-col items-center gap-4", className)}
       data-voice={state}
     >
-      <div className="orb-stage relative size-44 sm:size-52">
+      <div
+        className={cn(
+          "orb-stage relative",
+          size === "hero" ? "size-60 sm:size-72 lg:size-80" : "size-44 sm:size-52",
+        )}
+      >
         {/* ambient glow follows voice state */}
         <motion.div
           className="absolute -inset-6 rounded-full blur-2xl"
           style={{
             background: listening
-              ? "radial-gradient(circle, oklch(0.64 0.21 12 / 0.5) 0%, transparent 70%)"
+              ? "radial-gradient(circle, oklch(0.82 0.16 var(--accent-h) / 0.45) 0%, transparent 70%)"
               : "radial-gradient(circle, oklch(0.72 0.14 var(--accent-h) / 0.34) 0%, transparent 70%)",
           }}
           animate={{
@@ -267,7 +275,7 @@ export function JarvisOrb({
               <span
                 className={cn(
                   "relative flex size-10 items-center justify-center rounded-full bg-white/5 text-white/85 backdrop-blur-[2px] transition-colors",
-                  listening && "bg-red-500/15 text-red-50",
+                  listening && "bg-primary/15 text-primary",
                 )}
               >
                 {listening ? <Mic className="size-5" /> : <MicOff className="size-5 opacity-80" />}
@@ -281,7 +289,7 @@ export function JarvisOrb({
         <span
           className={cn(
             "font-mono text-[11px] uppercase tracking-[0.3em]",
-            listening ? "text-red-400" : "text-primary text-glow",
+            listening ? "text-primary text-glow" : "text-primary text-glow",
           )}
         >
           {STATE_LABEL[state]}

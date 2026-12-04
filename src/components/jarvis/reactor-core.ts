@@ -360,7 +360,9 @@ export function createReactor(canvas: HTMLCanvasElement, initial: VoiceState): R
   resize();
 
   const isListening = () => state === "listening";
-  const mainHue = () => (isListening() ? 12 : hue);
+  // Cyan in every state, as the concept renders show — listening is signalled
+  // by the brighter body, faster spin and the halo rings, not by a red core.
+  const mainHue = () => hue;
 
   function amplitude(time: number): number {
     switch (state) {
@@ -417,8 +419,8 @@ export function createReactor(canvas: HTMLCanvasElement, initial: VoiceState): R
     const r = Math.min(width, height) * 0.34;
     const amp = reduced ? 0.12 : amplitude(t);
     const h0 = mainHue();
-    const main = hueColor(h0, 78, isListening() ? 58 : 64);
-    const accent = hueColor(h0 === 12 ? 18 : h0 + 18, 82, 68);
+    const main = hueColor(h0, 78, isListening() ? 70 : 64);
+    const accent = hueColor(h0 + 18, 82, isListening() ? 74 : 68);
 
     const spinView = rotY(spin * 0.9);
     const latSpin = rotY(spin * 0.55);

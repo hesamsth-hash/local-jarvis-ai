@@ -189,6 +189,36 @@ samp {
   border-right: 2px solid var(--primary);
 }
 
+/* Hero stage — the centred layout gives the reactor its own light instead of a
+   full panel frame, so the sphere floats in the console rather than in a box. */
+.hero-stage {
+  background: radial-gradient(
+    ellipse 62% 58% at 50% 44%,
+    color-mix(in oklch, var(--primary) 11%, transparent),
+    transparent 72%
+  );
+}
+.hero-stage::before,
+.hero-stage::after {
+  content: "";
+  position: absolute;
+  left: 12%;
+  right: 12%;
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in oklch, var(--primary) 45%, transparent),
+    transparent
+  );
+}
+.hero-stage::before {
+  top: 0;
+}
+.hero-stage::after {
+  bottom: 0;
+}
+
 .hud-chip {
   background: color-mix(in oklch, var(--primary) 10%, transparent);
   border: 1px solid color-mix(in oklch, var(--primary) 32%, transparent);
@@ -304,14 +334,14 @@ samp {
 }
 
 /* ---------- Mark-LVII state hues ----------
-   The orb is cyan by default; it only turns RED while the microphone is
-   actively capturing (listening). Thinking/speaking stay bright cyan —
-   JARVIS never flashes red when she answers or talks. */
+   The orb stays accent cyan in every state, matching the concept renders.
+   A live microphone is signalled by a brighter body, faster spin, halo rings
+   and the MIC LIVE label — never by recolouring the core. */
 .orb-state-hue {
-  --orb-hue: var(--accent-h); /* standby/thinking/speaking: accent cyan */
+  --orb-hue: var(--accent-h); /* accent cyan in every state */
 }
 .orb-state-hue[data-voice="listening"] {
-  --orb-hue: 12; /* hot alert red — mic open */
+  --orb-hue: var(--accent-h); /* mic open: same cyan, brighter in the canvas */
 }
 .orb-state-hue[data-voice="thinking"] {
   --orb-hue: var(--accent-h);

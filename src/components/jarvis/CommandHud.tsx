@@ -127,7 +127,7 @@ export function CommandHud({ state, load, className }: CommandHudProps) {
         <span
           className={cn(
             "font-mono text-[9px] uppercase tracking-[0.34em] text-primary/80 transition-colors",
-            listening && "text-red-400",
+            listening && "text-primary",
           )}
         >
           {STATE_TEXT[state]}

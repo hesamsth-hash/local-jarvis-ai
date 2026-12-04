@@ -175,19 +175,18 @@ export default function Dashboard() {
       </header>
 
       {/* Main grid */}
-      <main className="relative z-10 mx-auto grid w-full max-w-7xl flex-1 gap-4 px-4 py-6 sm:px-6 lg:grid-cols-[minmax(0,1fr)_380px]">
-        {/* Left column */}
-        <section className="flex min-w-0 flex-col gap-4">
-          <div className="hud-panel flex flex-col items-center gap-4 rounded-md px-4 py-6 sm:flex-row sm:items-center sm:justify-between sm:px-8">
-            <div className="flex flex-col gap-1 text-center sm:items-start sm:text-left">
+      <main className="relative z-10 mx-auto flex w-full max-w-7xl flex-1 flex-col gap-4 px-4 pb-3 pt-6 sm:px-6">
+        {/* Hero — the reactor is the console here; the panels are demoted to the sides. */}
+        <section className="hero-stage relative flex flex-col items-center justify-center gap-5 rounded-md px-4 py-8 sm:py-10">
+          <div className="flex flex-col items-center gap-1 text-center">
               <p className="font-mono text-[10px] uppercase tracking-[0.3em] text-primary/80">
                 // system online
               </p>
-              <h1 className="font-display text-xl font-semibold tracking-wide sm:text-2xl">
+              <h1 className="font-display text-2xl font-semibold tracking-wide sm:text-3xl">
                 {greet}, {user?.name?.split(" ")[0] ?? "Sir"}
               </h1>
               <p className="max-w-md text-sm text-muted-foreground">{tagline}</p>
-              <div className="mt-2 flex flex-wrap items-center justify-center gap-2 sm:justify-start">
+              <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
                 <HudChip icon={ShieldCheck} label="Privacy" value="100% local" />
                 <HudChip
                   icon={HardDrive}
@@ -215,10 +214,13 @@ export default function Dashboard() {
               }
               load={sysInfo ? sysInfo.cpu_usage_percent : null}
               onToggleListen={jarvis.toggleListening}
+              size="hero"
               className="shrink-0"
             />
-          </div>
+        </section>
 
+        <div className="grid flex-1 items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,390px)]">
+          <section className="flex min-w-0 flex-col gap-4">
           <SessionBrief
             voiceState={jarvis.voiceState}
             wakeWord={jarvis.wakeWord}
@@ -462,6 +464,9 @@ export default function Dashboard() {
             </ScrollArea>
           </div>
         </aside>
+        </div>
+
+        <WaveRibbon state={jarvis.voiceState} />
       </main>
 
       {/* Media viewer overlay */}
@@ -547,6 +552,43 @@ function AutostartToggle() {
       >
         {enabled ? "On" : "Off"}
       </Button>
+    </div>
+  );
+}
+
+// Concept-style signal ribbon: the thin waveform strip that runs under the
+// console, reading the live voice state rather than a fake meter.
+const RIBBON_BARS = Array.from(
+  { length: 72 },
+  (_, i) => 0.25 + Math.abs(Math.sin(i * 1.7) * Math.cos(i * 0.42)) * 0.75,
+);
+
+function WaveRibbon({ state }: { state: string }) {
+  const active = state === "listening" || state === "speaking";
+  return (
+    <div className="wave-ribbon hud-panel mt-1 flex items-center gap-3 overflow-hidden rounded-md px-3 py-2">
+      <span className="shrink-0 font-mono text-[10px] uppercase tracking-[0.28em] text-primary">
+        {state}
+      </span>
+      <div className="flex h-6 min-w-0 flex-1 items-center gap-[2px]" aria-hidden>
+        {RIBBON_BARS.map((height, index) => (
+          <span
+            key={index}
+            className={cn(
+              "wave-bar block h-full w-full min-w-[2px] flex-1 rounded-full bg-primary/60",
+              !active && "opacity-30",
+            )}
+            style={{
+              height: `${Math.max(12, height * 100)}%`,
+              animationDelay: `${(index % 12) * 0.06}s`,
+              animationPlayState: active ? "running" : "paused",
+            }}
+          />
+        ))}
+      </div>
+      <span className="hidden shrink-0 font-mono text-[10px] uppercase tracking-wider text-muted-foreground sm:block">
+        16kHz · on-device
+      </span>
     </div>
   );
 }
