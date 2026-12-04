@@ -624,7 +624,7 @@ export async function planToolCall(
     .join("\n");
   const prompt = SYSTEM_PROMPT.replace("{TOOLS}", spec).replace(
     "{MEMORY}",
-    memoryPromptBlock(),
+    memoryPromptBlock(30, false),
   );
   const reply = await llmChat(cfg, [
     { role: "system", content: prompt },

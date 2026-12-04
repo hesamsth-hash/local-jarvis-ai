@@ -100,7 +100,7 @@ export function forget(query: string): { ok: boolean; data: string } {
  * Includes both remembered facts AND recent activity from earlier sessions.
  * Returns an empty string when there is nothing, so prompts stay clean.
  */
-export function memoryPromptBlock(maxEntries = 30): string {
+export function memoryPromptBlock(maxEntries = 30, includeActivity = true): string {
   const entries = load();
   let out = "";
   if (entries.length) {
@@ -110,7 +110,7 @@ export function memoryPromptBlock(maxEntries = 30): string {
       .join("\n");
     out += `\n\nTHINGS YOU REMEMBER ABOUT THE USER (from previous sessions — use naturally, don't list them back unprompted):\n${lines}`;
   }
-  out += activityPromptBlock();
+  if (includeActivity) out += activityPromptBlock();
   return out;
 }
 
@@ -286,9 +286,9 @@ export function activityPromptBlock(maxEntries = 8): string {
   if (!acts.length) return "";
   const lines = acts
     .slice(0, maxEntries)
-    .map((a) => `- ${a.detail}`)
+    .map((a) => `- ${a.detail.replace(/^asked:\s*/i, "user said: ")}`)
     .join("\n");
-  return `\n\nRECENT ACTIVITY FROM PREVIOUS SESSIONS (newest first) — when the user says "continue" or "resume", use this plus the file tools to pick up exactly where they left off:\n${lines}`;
+  return `\n\nRECENT ACTIVITY FROM PREVIOUS SESSIONS (newest first) — background context only. Never list these back to the user and never offer to "resume"; consult them only when the user actually says "continue" or "resume".\n${lines}`;
 }
 
 // ================= persistent reminders =================

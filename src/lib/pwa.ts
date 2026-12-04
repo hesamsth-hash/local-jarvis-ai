@@ -58,7 +58,19 @@ export function initPwa(): void {
       void navigator.serviceWorker
         .getRegistrations()
         .then((regs) => Promise.all(regs.map((r) => r.unregister())))
-        .then(() => ("caches" in window ? caches.delete("jarvis-v1") : undefined))
+        .then(() =>
+          "caches" in window
+            ? caches
+                .keys()
+                .then((keys) =>
+                  Promise.all(
+                    keys
+                      .filter((k) => k.startsWith("jarvis-"))
+                      .map((k) => caches.delete(k)),
+                  ),
+                )
+            : undefined,
+        )
         .catch(() => {});
     } else {
       navigator.serviceWorker.register("/sw.js").catch(() => {
