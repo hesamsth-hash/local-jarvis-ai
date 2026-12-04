@@ -184,7 +184,45 @@ export function JarvisOrb({
           className="pointer-events-none absolute inset-0 rounded-full"
           style={{
             boxShadow:
-              "inset 0 -16px 34px oklch(0.09 0.03 var(--accent-h) / 0.5), inset 0 14px 30px oklch(0.97 0.06 var(--accent-h) / 0.14)",
+              "inset 0 -26px 40px oklch(0.04 0.02 var(--accent-h) / 0.65), inset 0 14px 30px oklch(0.97 0.06 var(--accent-h) / 0.14)",
+          }}
+        />
+
+        {/* concept pass — a glass sphere needs a specular and a rim light, not
+            just a dark bottom. Both are static (no extra animation frames) so
+            the orb costs the same as it did before. */}
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-0 rounded-full"
+          style={{
+            boxShadow:
+              "inset 0 -3px 5px oklch(0.92 0.13 var(--accent-h) / 0.55), inset 0 -16px 30px oklch(0.72 0.14 var(--accent-h) / 0.22)",
+            mixBlendMode: "screen",
+          }}
+        />
+        {/* body darkening at the limb — a sphere's edges fall away from the
+            light, which is what makes it read as a ball and not a decal */}
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-0 rounded-full"
+          style={{
+            background:
+              "radial-gradient(circle at 48% 44%, transparent 52%, oklch(0.05 0.02 var(--accent-h) / 0.5) 86%, oklch(0.03 0.02 var(--accent-h) / 0.72) 100%)",
+          }}
+        />
+        <div
+          aria-hidden
+          className="pointer-events-none absolute rounded-full"
+          style={{
+            left: "27%",
+            top: "19%",
+            width: "25%",
+            height: "13%",
+            transform: "rotate(-24deg)",
+            background:
+              "radial-gradient(ellipse at 45% 45%, oklch(0.99 0.02 var(--accent-h) / 0.95) 0%, oklch(0.97 0.04 var(--accent-h) / 0.45) 40%, transparent 68%)",
+            filter: "blur(3px)",
+            mixBlendMode: "screen",
           }}
         />
 

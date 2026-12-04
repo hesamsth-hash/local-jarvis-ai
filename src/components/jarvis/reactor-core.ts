@@ -375,6 +375,36 @@ export function createReactor(canvas: HTMLCanvasElement, initial: VoiceState): R
     }
   }
 
+  /**
+   * Motion streaks: short arcs trailing behind a point on a ring, brightest at
+   * the leading segment and fading backwards. Only used while listening.
+   */
+  function drawStreaks(
+    poly: Poly,
+    color: string,
+    head: number,
+    len: number,
+    width: number,
+    alpha: number,
+  ): void {
+    const { X, Y, Z } = poly;
+    const n = X.length;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.lineCap = "round";
+    for (let s = len - 1; s >= 0; s--) {
+      const i = ((head - s) % n + n) % n;
+      const j = (i + 1) % n;
+      const front = Math.max(0, Z[i]!);
+      ctx.globalAlpha = alpha * (1 - s / len) * (0.2 + 0.8 * front);
+      ctx.beginPath();
+      ctx.moveTo(X[i]!, Y[i]!);
+      ctx.lineTo(X[j]!, Y[j]!);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  }
+
   function draw() {
     if (disposed) return;
     const width = w;
@@ -427,6 +457,29 @@ export function createReactor(canvas: HTMLCanvasElement, initial: VoiceState): R
     ctx.arc(0, 0, glowR, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
+
+    // ---- listening: halo rings pulsing out across the projector disc ----
+    if (isListening() && !reduced) {
+      projectPoint(0, FLOOR_Y, 0, cx, cy, r);
+      const hx = px;
+      const hy = py;
+      const baseR = r * FLOOR_RING * 0.9;
+      const waves = lite ? 2 : 3;
+      ctx.save();
+      ctx.translate(hx, hy);
+      ctx.scale(1, Math.sin(PITCH) * 1.25);
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.15;
+      for (let k = 0; k < waves; k++) {
+        const p = (t * 0.42 + k / waves) % 1;
+        ctx.globalAlpha = (1 - p) * 0.34;
+        ctx.beginPath();
+        ctx.arc(0, 0, baseR * (1 + p * 0.85), 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+      ctx.globalAlpha = 1;
+    }
 
     // ---- back halves ----
     for (let i = 0; i < floorPolys.length; i++) {
@@ -511,6 +564,16 @@ export function createReactor(canvas: HTMLCanvasElement, initial: VoiceState): R
       strokeDepth(ctx, floorPolys[i]!, main, (0.5 - i * 0.1) * 0.8, 1, 1.1, "front", scratch);
     }
 
+    // ---- listening: motion streaks on both gyroscope rings ----
+    if (isListening() && !reduced) {
+      const streakLen = lite ? 5 : 9;
+      const aHead = Math.floor(((spin * 30) % N_RING + N_RING) % N_RING);
+      const bHead = Math.floor(((-spin * 42) % N_RING + N_RING) % N_RING);
+      drawStreaks(gyroA, accent, aHead, streakLen, 2.4, 0.55);
+      drawStreaks(gyroB, accent, bHead, streakLen, 2.0, 0.4);
+      drawStreaks(gyroA, main, (aHead + N_RING / 2) % N_RING, streakLen, 1.8, 0.32);
+    }
+
     // ---- tracers riding the orbit ----
     for (let k = 0; k < 3; k++) {
       const i = Math.floor((k * N_RING) / 3 + spin * 7) % N_RING;
@@ -525,6 +588,25 @@ export function createReactor(canvas: HTMLCanvasElement, initial: VoiceState): R
       ctx.beginPath();
       ctx.arc(orbit.X[i]!, orbit.Y[i]!, rad, 0, Math.PI * 2);
       ctx.fill();
+    }
+
+    // ---- listening: particle trail behind each orbit tracer ----
+    if (isListening() && !reduced) {
+      const trail = lite ? 6 : 12;
+      ctx.fillStyle = accent;
+      for (let k = 0; k < 3; k++) {
+        const head = Math.floor((k * N_RING) / 3 + spin * 7) % N_RING;
+        for (let s = 1; s <= trail; s++) {
+          const i = ((head - s) % N_RING + N_RING) % N_RING;
+          const depth = orbit.Z[i]!;
+          const rad = Math.max(0.7, (1.9 - s * 0.1) * (r / 90) * (0.7 + 0.5 * Math.max(0, depth)));
+          ctx.globalAlpha = (1 - s / trail) * (depth >= 0 ? 0.5 : 0.16);
+          ctx.beginPath();
+          ctx.arc(orbit.X[i]!, orbit.Y[i]!, rad, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.globalAlpha = 1;
     }
 
     // ---- drifting motes ----

@@ -295,6 +295,32 @@ export async function runBrain(
     };
   }
 
+  // App launch — "open chrome", "opening vscode", "launch steam". Goes
+  // through open_app (a REAL launch on desktop, an honest refusal in a
+  // browser). Documents, paths and URLs keep their own tiers below — except
+  // an .exe, which is a program however it is phrased.
+  const openAppMatch = raw.match(
+    /^(?:open|opening|launch|launching|start|starting|fire up|bring up)\s+(?:up\s+)?(?:the\s+|my\s+|a\s+)?["'“]?(.{2,60}?)["'”]?[.!?]*$/i,
+  );
+  if (openAppMatch) {
+    const target = openAppMatch[1].replace(/[.!?]+$/, "").trim();
+    const isUrl = /:\/\//.test(target) || /^www\./i.test(target);
+    const isDocument =
+      !/\.exe$/i.test(target) &&
+      (/[\\/]/.test(target) ||
+        /\.(txt|md|pdf|docx?|xlsx?|pptx?|csv|json|png|jpe?g|gif|mp4|mp3|zip|log|html?|css|js|ts)$/i.test(
+          target,
+        ));
+    const isReserved =
+      /^(listening|mic|microphone|voice|wake|folder|file|workspace|chat|conversation|session|new\b)/i.test(
+        target,
+      );
+    if (target && !isUrl && !isDocument && !isReserved) {
+      const r = await executeTool("open_app", target, deps.toolCtx);
+      return { reply: r.data, intent: "app.open", tool: "open_app", ok: r.ok };
+    }
+  }
+
   // Closings: short friendly goodbye + stop — nothing more.
   if (
     /^(bye|goodbye|good night|goodnight|see you|see ya|later|that'?s all|nothing else|shut ?down|power (down|off)|stand ?by)\b[\s!.,'"]*$/i.test(

@@ -381,6 +381,9 @@ fn screen_metrics(state: tauri::State<'_, InputState>) -> Result<ScreenMetrics, 
 fn launch_app(name: String) -> OkMsg {
     let lowered = name.to_lowercase();
     let candidates: Vec<&str> = match lowered.as_str() {
+        "chrome" | "browser" | "google chrome" => vec!["chrome", "msedge"],
+        "edge" | "microsoft edge" => vec!["msedge"],
+        "firefox" => vec!["firefox"],
         "notepad" => vec!["notepad"],
         "calculator" | "calc" => vec!["calc"],
         "paint" => vec!["mspaint"],
