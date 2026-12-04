@@ -76,12 +76,12 @@ export function SessionBrief({
             </div>
             <span className="font-mono text-[10px] text-muted-foreground">16kHz</span>
           </div>
-          <div className="mt-4 flex h-8 items-center gap-1" aria-label="Audio activity waveform">
+          <div className="mt-4 flex h-8 items-center justify-between gap-1" aria-label="Audio activity waveform">
             {SIGNAL_BARS.map((height, index) => (
               <span
                 key={index}
                 className={cn(
-                  "wave-bar block min-w-1 flex-1 rounded-full bg-primary/70",
+                  "wave-bar block w-[4px] shrink-0 rounded-full bg-primary/70",
                   !signalActive && "opacity-35",
                 )}
                 style={{

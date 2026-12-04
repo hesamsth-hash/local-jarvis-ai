@@ -103,7 +103,7 @@ export function JarvisOrb({
       <div
         className={cn(
           "orb-stage relative",
-          size === "hero" ? "size-60 sm:size-72 lg:size-80" : "size-44 sm:size-52",
+          size === "hero" ? "size-60 sm:size-72 lg:size-80 xl:size-96" : "size-44 sm:size-52",
         )}
       >
         {/* ambient glow follows voice state */}
@@ -126,7 +126,7 @@ export function JarvisOrb({
         />
 
         {/* Mark-LVII command HUD ring */}
-        <CommandHud state={state} load={load} />
+        <CommandHud state={state} load={load} showStatus={size !== "hero"} />
 
         {/* reactive core — the reactor's inner light. It breathes with the
             voice state and burns hotter as the live CPU load rises, so the
@@ -222,14 +222,14 @@ export function JarvisOrb({
           aria-hidden
           className="pointer-events-none absolute rounded-full"
           style={{
-            left: "27%",
-            top: "19%",
-            width: "25%",
-            height: "13%",
+            left: "34%",
+            top: "29%",
+            width: "14%",
+            height: "7%",
             transform: "rotate(-24deg)",
             background:
-              "radial-gradient(ellipse at 45% 45%, oklch(0.99 0.02 var(--accent-h) / 0.95) 0%, oklch(0.97 0.04 var(--accent-h) / 0.45) 40%, transparent 68%)",
-            filter: "blur(3px)",
+              "radial-gradient(ellipse at 45% 45%, oklch(0.99 0.02 var(--accent-h) / 0.85) 0%, oklch(0.97 0.04 var(--accent-h) / 0.38) 42%, transparent 70%)",
+            filter: "blur(1.5px)",
             mixBlendMode: "screen",
           }}
         />

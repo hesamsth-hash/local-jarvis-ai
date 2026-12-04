@@ -29,7 +29,7 @@ const CAM_D = 4.2; // perspective distance, in core radii
 const N_RING = 84;
 const N_GLOBE = 40;
 const FLOOR_Y = -1.02;
-const SPHERE = 0.46;
+const SPHERE = 0.62;
 const FLOOR_RING = 1.2;
 
 // The view matrix is rotX(PITCH); its two constants are enough to inline it.

@@ -6,6 +6,8 @@ interface CommandHudProps {
   state: VoiceState;
   /** 0–100, fed by desktop telemetry (CPU) when available. */
   load?: number | null;
+  /** Hide the tiny top status word (the hero layout prints its own below the orb). */
+  showStatus?: boolean;
   className?: string;
 }
 
@@ -22,7 +24,7 @@ const STATE_TEXT: Record<VoiceState, string> = {
  * (two counter-rotating groups + a blinking tick pair). Sits inside the orb's
  * 3D stage, slightly tilted to feel like a heads-up reticle, not a sticker.
  */
-export function CommandHud({ state, load, className }: CommandHudProps) {
+export function CommandHud({ state, load, showStatus = true, className }: CommandHudProps) {
   const listening = state === "listening";
   const active = state !== "offline";
 
@@ -123,16 +125,18 @@ export function CommandHud({ state, load, className }: CommandHudProps) {
       </svg>
 
       {/* status readout — top center, tiny mono text */}
-      <div className="absolute inset-x-0 -top-0.5 flex justify-center">
-        <span
-          className={cn(
-            "font-mono text-[9px] uppercase tracking-[0.34em] text-primary/80 transition-colors",
-            listening && "text-primary",
-          )}
-        >
-          {STATE_TEXT[state]}
-        </span>
-      </div>
+      {showStatus && (
+        <div className="absolute inset-x-0 -top-0.5 flex justify-center">
+          <span
+            className={cn(
+              "font-mono text-[9px] uppercase tracking-[0.34em] text-primary/80 transition-colors",
+              listening && "text-primary",
+            )}
+          >
+            {STATE_TEXT[state]}
+          </span>
+        </div>
+      )}
 
       {/* load % readout — bottom center */}
       {load != null && (

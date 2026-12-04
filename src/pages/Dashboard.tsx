@@ -219,7 +219,7 @@ export default function Dashboard() {
             />
         </section>
 
-        <div className="grid flex-1 items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,390px)]">
+        <div className="grid flex-1 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,390px)]">
           <section className="flex min-w-0 flex-col gap-4">
           <SessionBrief
             voiceState={jarvis.voiceState}
@@ -559,8 +559,8 @@ function AutostartToggle() {
 // Concept-style signal ribbon: the thin waveform strip that runs under the
 // console, reading the live voice state rather than a fake meter.
 const RIBBON_BARS = Array.from(
-  { length: 72 },
-  (_, i) => 0.25 + Math.abs(Math.sin(i * 1.7) * Math.cos(i * 0.42)) * 0.75,
+  { length: 104 },
+  (_, i) => 0.16 + Math.abs(Math.sin(i * 0.62) * 0.6 + Math.sin(i * 0.19) * 0.4),
 );
 
 function WaveRibbon({ state }: { state: string }) {
@@ -570,16 +570,16 @@ function WaveRibbon({ state }: { state: string }) {
       <span className="shrink-0 font-mono text-[10px] uppercase tracking-[0.28em] text-primary">
         {state}
       </span>
-      <div className="flex h-6 min-w-0 flex-1 items-center gap-[2px]" aria-hidden>
+      <div className="flex h-6 min-w-0 flex-1 items-center justify-between gap-[2px]" aria-hidden>
         {RIBBON_BARS.map((height, index) => (
           <span
             key={index}
             className={cn(
-              "wave-bar block h-full w-full min-w-[2px] flex-1 rounded-full bg-primary/60",
+              "wave-bar block w-[5px] shrink-0 rounded-full bg-primary/60",
               !active && "opacity-30",
             )}
             style={{
-              height: `${Math.max(12, height * 100)}%`,
+              height: `${Math.round(14 + height * 86)}%`,
               animationDelay: `${(index % 12) * 0.06}s`,
               animationPlayState: active ? "running" : "paused",
             }}
