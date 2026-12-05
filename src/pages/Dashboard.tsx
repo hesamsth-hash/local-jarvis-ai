@@ -35,6 +35,7 @@ import { VoiceControls } from "@/components/jarvis/VoiceControls";
 import { useJarvis } from "@/components/jarvis/useJarvis";
 import { usePwaInstall } from "@/hooks/use-pwa-install";
 import { isDesktop, onDesktopStats, type DesktopSystemInfo } from "@/lib/jarvis/desktop-bridge";
+import type { VoiceState } from "@/lib/jarvis/types";
 import { recall } from "@/lib/jarvis/memory";
 import { cn } from "@/lib/utils";
 
@@ -109,38 +110,46 @@ export default function Dashboard() {
         )}
       </AnimatePresence>
 
-      {/* Top HUD bar */}
-      <header className="relative z-10 border-b border-primary/20 bg-background/70 backdrop-blur">
+      {/* Title strip — the concept keeps one slim bar, not a toolbar. */}
+      <header className="relative z-10 border-b border-primary/15 bg-background/60 backdrop-blur">
         <div className="hud-line absolute inset-x-0 bottom-0" />
-        <div className="mx-auto flex w-full max-w-7xl items-center justify-between gap-4 px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-3">
-            <span className="hud-chip flex size-9 items-center justify-center rounded-md">
-              <Cpu className="size-4" />
+        <div className="mx-auto flex w-full max-w-7xl items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="flex size-7 shrink-0 items-center justify-center rounded-sm border border-primary/30 bg-primary/10 text-primary">
+              <Cpu className="size-3.5" />
             </span>
-            <div className="leading-tight">
-              <p className="glitch-flicker font-display text-sm font-bold tracking-[0.22em] text-primary text-glow">
+            <div className="min-w-0 leading-tight">
+              <p className="glitch-flicker font-display text-[11px] font-bold tracking-[0.3em] text-primary text-glow">
                 J.A.R.V.I.S
               </p>
-              <p className="font-mono text-[10px] uppercase tracking-[0.3em] text-muted-foreground">
+              <p className="font-mono text-[9px] uppercase tracking-[0.3em] text-muted-foreground">
                 local console
               </p>
             </div>
-            {/* brain status chip */}
-            <span
-              className={cn(
-                "ml-2 hidden items-center gap-1.5 rounded-md px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider ring-1 sm:flex",
-                jarvis.llmStatus === "online" && jarvis.llm.enabled
-                  ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-500 ring-emerald-500/30"
-                  : "border-border bg-muted text-muted-foreground",
-              )}
-            >
+          </div>
+
+          <div className="hidden items-center gap-2.5 font-mono text-[9px] uppercase tracking-[0.26em] sm:flex">
+            <span className="text-primary/80">{jarvis.voiceState}</span>
+            <span className="h-3 w-px bg-primary/25" />
+            <span className="flex items-center gap-1.5 text-muted-foreground">
+              <span
+                className={cn(
+                  "size-1.5 rounded-full",
+                  jarvis.llmStatus === "online" && jarvis.llm.enabled
+                    ? "bg-emerald-500 shadow-[0_0_6px_theme(colors.emerald.500)]"
+                    : "bg-muted-foreground/50",
+                )}
+              />
               <BrainCircuit className="size-3" />
               {jarvis.llmStatus === "online" && jarvis.llm.enabled
                 ? jarvis.llm.model || "llm online"
                 : "offline brain"}
             </span>
+            <span className="h-3 w-px bg-primary/25" />
+            <span className="text-muted-foreground">on-device</span>
           </div>
-          <div className="flex items-center gap-2">
+
+          <div className="flex shrink-0 items-center gap-2">
             {canInstall && !standalone && (
               <Button
                 variant="outline"
@@ -174,52 +183,70 @@ export default function Dashboard() {
         </div>
       </header>
 
-      {/* Main grid */}
-      <main className="relative z-10 mx-auto flex w-full max-w-7xl flex-1 flex-col gap-4 px-4 pb-3 pt-6 sm:px-6">
-        {/* Hero — the reactor is the console here; the panels are demoted to the sides. */}
-        <section className="hero-stage relative flex flex-col items-center justify-center gap-5 rounded-md px-4 py-8 sm:py-10">
-          <div className="flex flex-col items-center gap-1 text-center">
-              <p className="font-mono text-[10px] uppercase tracking-[0.3em] text-primary/80">
-                // system online
-              </p>
-              <h1 className="font-display text-2xl font-semibold tracking-wide sm:text-3xl">
+      <main className="relative z-10 mx-auto flex w-full max-w-7xl flex-1 flex-col px-4 pb-6 pt-4 sm:px-6">
+        {/* Console stage — the reactor owns the middle; the rails carry readouts
+            as bare mono text instead of boxed cards. */}
+        <section className="hero-stage relative rounded-sm px-3 py-6 sm:px-6 sm:py-8">
+          <div className="grid items-center gap-8 lg:grid-cols-[minmax(0,168px)_minmax(0,1fr)_minmax(0,168px)] lg:gap-4">
+            <ConsoleRail
+              label="status"
+              className="order-2 lg:order-1"
+              rows={[
+                { icon: ShieldCheck, key: "privacy", value: "100% local" },
+                {
+                  icon: HardDrive,
+                  key: "workspace",
+                  value: jarvis.rootLabel ?? "not connected",
+                },
+                {
+                  icon: Terminal,
+                  key: "commands",
+                  value: jarvis.commandCount == null ? "—" : String(jarvis.commandCount),
+                },
+                { icon: Activity, key: "machine", value: machineChip(sysInfo) },
+              ]}
+            />
+
+            <div className="order-1 flex min-w-0 flex-col items-center gap-3 lg:order-2">
+              <h1 className="text-center font-mono text-[10px] font-normal uppercase tracking-[0.32em] text-primary/75">
                 {greet}, {user?.name?.split(" ")[0] ?? "Sir"}
               </h1>
-              <p className="max-w-md text-sm text-muted-foreground">{tagline}</p>
-              <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
-                <HudChip icon={ShieldCheck} label="Privacy" value="100% local" />
-                <HudChip
-                  icon={HardDrive}
-                  label="Workspace"
-                  value={jarvis.rootLabel ?? "not connected"}
-                />
-                <HudChip
-                  icon={Terminal}
-                  label="Commands"
-                  value={
-                    jarvis.commandCount == null ? "—" : String(jarvis.commandCount)
-                  }
-                />
-                <HudChip
-                  icon={Activity}
-                  label="Machine"
-                  value={machineChip(sysInfo)}
-                />
-              </div>
+              <JarvisOrb
+                state={jarvis.voiceState}
+                enginesReady={
+                  jarvis.engines.tts === "ready" || jarvis.engines.stt === "ready"
+                }
+                load={sysInfo ? sysInfo.cpu_usage_percent : null}
+                onToggleListen={jarvis.toggleListening}
+                size="hero"
+                className="shrink-0"
+              />
+              <p className="max-w-sm text-center font-mono text-[10px] leading-relaxed text-muted-foreground/70">
+                {tagline}
+              </p>
             </div>
-            <JarvisOrb
+
+            <MicRail
+              className="order-3"
               state={jarvis.voiceState}
               enginesReady={
                 jarvis.engines.tts === "ready" || jarvis.engines.stt === "ready"
               }
-              load={sysInfo ? sysInfo.cpu_usage_percent : null}
-              onToggleListen={jarvis.toggleListening}
-              size="hero"
-              className="shrink-0"
+              mode={
+                jarvis.handsFree
+                  ? "hands-free"
+                  : jarvis.wakeWord
+                    ? "wake word"
+                    : "push to talk"
+              }
             />
+          </div>
         </section>
 
-        <div className="grid flex-1 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,390px)]">
+        <WaveRibbon state={jarvis.voiceState} />
+
+        {/* Working band — everything hands-on lives below the stage. */}
+        <div className="mt-4 grid flex-1 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,390px)]">
           <section className="flex min-w-0 flex-col gap-4">
           <SessionBrief
             voiceState={jarvis.voiceState}
@@ -465,8 +492,6 @@ export default function Dashboard() {
           </div>
         </aside>
         </div>
-
-        <WaveRibbon state={jarvis.voiceState} />
       </main>
 
       {/* Media viewer overlay */}
@@ -556,62 +581,139 @@ function AutostartToggle() {
   );
 }
 
-// Concept-style signal ribbon: the thin waveform strip that runs under the
-// console, reading the live voice state rather than a fake meter.
+// Concept-style signal ribbon: the thin waveform strip that closes the console,
+// reading the live voice state rather than a fake meter.
 const RIBBON_BARS = Array.from(
-  { length: 104 },
-  (_, i) => 0.16 + Math.abs(Math.sin(i * 0.62) * 0.6 + Math.sin(i * 0.19) * 0.4),
+  { length: 128 },
+  (_, i) => 0.14 + Math.abs(Math.sin(i * 0.62) * 0.6 + Math.sin(i * 0.19) * 0.4),
 );
 
 function WaveRibbon({ state }: { state: string }) {
   const active = state === "listening" || state === "speaking";
   return (
-    <div className="wave-ribbon hud-panel mt-1 flex items-center gap-3 overflow-hidden rounded-md px-3 py-2">
-      <span className="shrink-0 font-mono text-[10px] uppercase tracking-[0.28em] text-primary">
+    <div className="wave-ribbon mt-4 flex items-center gap-3 overflow-hidden px-1 py-2">
+      <span className="relative z-10 shrink-0 pl-1 font-mono text-[9px] uppercase tracking-[0.3em] text-primary">
         {state}
       </span>
-      <div className="flex h-6 min-w-0 flex-1 items-center justify-between gap-[2px]" aria-hidden>
+      <div
+        className="relative z-10 flex h-8 min-w-0 flex-1 items-center justify-between gap-[2px]"
+        aria-hidden
+      >
         {RIBBON_BARS.map((height, index) => (
           <span
             key={index}
             className={cn(
-              "wave-bar block w-[5px] shrink-0 rounded-full bg-primary/60",
-              !active && "opacity-30",
+              "wave-bar block w-[3px] shrink-0 rounded-full bg-primary/70",
+              !active && "opacity-25",
             )}
             style={{
-              height: `${Math.round(14 + height * 86)}%`,
-              animationDelay: `${(index % 12) * 0.06}s`,
+              height: `${Math.round(12 + height * 88)}%`,
+              animationDelay: `${(index % 14) * 0.05}s`,
               animationPlayState: active ? "running" : "paused",
             }}
           />
         ))}
       </div>
-      <span className="hidden shrink-0 font-mono text-[10px] uppercase tracking-wider text-muted-foreground sm:block">
+      <span className="relative z-10 hidden shrink-0 pr-1 font-mono text-[9px] uppercase tracking-[0.24em] text-muted-foreground/70 sm:block">
         16kHz · on-device
       </span>
     </div>
   );
 }
 
-function HudChip({
-  icon: Icon,
+/** Left readout rail — bare mono rows with a hairline rule, no card frames. */
+function ConsoleRail({
   label,
-  value,
+  rows,
+  className,
 }: {
-  icon: React.ComponentType<{ className?: string }>;
   label: string;
-  value: string;
+  rows: {
+    icon: React.ComponentType<{ className?: string }>;
+    key: string;
+    value: string;
+  }[];
+  className?: string;
 }) {
   return (
-    <div className="hud-chip flex items-center gap-2.5 rounded-sm px-3 py-2">
-      <Icon className="size-4 shrink-0" />
-      <div className="min-w-0 leading-tight">
-        <p className="text-[10px] uppercase tracking-[0.2em] opacity-70">
+    <div className={cn("console-rail min-w-0", className)}>
+      <div className="flex items-center gap-2">
+        <span className="size-1.5 shrink-0 bg-primary shadow-[0_0_8px_var(--primary)]" />
+        <span className="font-mono text-[9px] uppercase tracking-[0.34em] text-primary">
           {label}
-        </p>
-        <p className="truncate font-mono text-xs font-medium">{value}</p>
+        </span>
       </div>
+      <ul className="mt-3 space-y-2.5 border-l border-primary/15 pl-3">
+        {rows.map(({ icon: Icon, key, value }) => (
+          <li key={key} className="min-w-0">
+            <p className="flex items-center gap-1.5 font-mono text-[9px] uppercase tracking-[0.2em] text-muted-foreground/70">
+              <Icon className="size-3 shrink-0" />
+              {key}
+            </p>
+            <p className="truncate font-mono text-[11px] text-foreground/85">{value}</p>
+          </li>
+        ))}
+      </ul>
     </div>
+  );
+}
+
+const MIC_STEPS = 14;
+
+/** Right readout rail — the mic level column, mirrored from the concept art. */
+function MicRail({
+  state,
+  enginesReady,
+  mode,
+  className,
+}: {
+  state: VoiceState;
+  enginesReady: boolean;
+  mode: string;
+  className?: string;
+}) {
+  const level =
+    state === "listening" ? 0.86 : state === "speaking" ? 0.64 : state === "thinking" ? 0.46 : 0.18;
+  const filled = Math.round(level * MIC_STEPS);
+  return (
+    <div className={cn("console-rail flex min-w-0 flex-col items-end text-right", className)}>
+      <div className="flex w-full items-center justify-end gap-2">
+        <AudioLines
+          className={cn("size-3 shrink-0", state === "listening" ? "text-primary" : "text-primary/60")}
+        />
+        <span className="font-mono text-[9px] uppercase tracking-[0.34em] text-primary">mic</span>
+      </div>
+      <div className="mt-3 flex w-full items-start justify-end">
+        <div className="flex h-24 flex-col justify-end gap-[3px]" aria-hidden>
+          {Array.from({ length: MIC_STEPS }, (_, i) => (
+            <span
+              key={i}
+              className={cn(
+                "h-[3px] w-14 rounded-full transition-colors duration-500",
+                MIC_STEPS - i <= filled ? "bg-primary/80" : "bg-primary/15",
+              )}
+            />
+          ))}
+        </div>
+      </div>
+      <ul className="mt-3 w-full space-y-2.5 border-r border-primary/15 pr-3">
+        <RailRow label="state" value={state} />
+        <RailRow label="engines" value={enginesReady ? "ready" : "loading"} />
+        <RailRow label="mode" value={mode} />
+        <RailRow label="input" value="16kHz mono" />
+      </ul>
+    </div>
+  );
+}
+
+function RailRow({ label, value }: { label: string; value: string }) {
+  return (
+    <li className="min-w-0">
+      <p className="font-mono text-[9px] uppercase tracking-[0.2em] text-muted-foreground/70">
+        {label}
+      </p>
+      <p className="truncate font-mono text-[11px] text-foreground/85">{value}</p>
+    </li>
   );
 }
 

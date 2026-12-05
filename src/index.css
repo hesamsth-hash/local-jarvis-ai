@@ -253,6 +253,32 @@ samp {
   color: transparent;
 }
 
+/* Concept console — readout rails are bare text, so no frame is drawn. */
+.console-rail {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Signal ribbon: the ruler-gridded strip that closes the console stage. */
+.wave-ribbon {
+  position: relative;
+  border-top: 1px solid color-mix(in oklch, var(--primary) 24%, transparent);
+  border-bottom: 1px solid color-mix(in oklch, var(--primary) 12%, transparent);
+  background-color: color-mix(in oklch, var(--primary) 3%, transparent);
+  background-image: repeating-linear-gradient(
+    90deg,
+    color-mix(in oklch, var(--primary) 16%, transparent) 0 1px,
+    transparent 1px 44px
+  );
+}
+.wave-ribbon::before {
+  content: "";
+  position: absolute;
+  inset: 50% 0 auto 0;
+  height: 1px;
+  background: color-mix(in oklch, var(--primary) 12%, transparent);
+  pointer-events: none;
+}
+
 /* ---------- Ambient backgrounds ---------- */
 .bg-grid {
   background-image:

@@ -103,7 +103,9 @@ export function JarvisOrb({
       <div
         className={cn(
           "orb-stage relative",
-          size === "hero" ? "size-60 sm:size-72 lg:size-80 xl:size-96" : "size-44 sm:size-52",
+          size === "hero"
+            ? "size-60 sm:size-72 lg:size-80 xl:size-96 2xl:size-[26rem]"
+            : "size-44 sm:size-52",
         )}
       >
         {/* ambient glow follows voice state */}
