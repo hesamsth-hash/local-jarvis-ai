@@ -129,8 +129,6 @@ export default function Dashboard() {
           </div>
 
           <div className="hidden items-center gap-2.5 font-mono text-[9px] uppercase tracking-[0.26em] sm:flex">
-            <span className="text-primary/80">{jarvis.voiceState}</span>
-            <span className="h-3 w-px bg-primary/25" />
             <span className="flex items-center gap-1.5 text-muted-foreground">
               <span
                 className={cn(
@@ -186,8 +184,8 @@ export default function Dashboard() {
       <main className="relative z-10 mx-auto flex w-full max-w-7xl flex-1 flex-col px-4 pb-6 pt-4 sm:px-6">
         {/* Console stage — the reactor owns the middle; the rails carry readouts
             as bare mono text instead of boxed cards. */}
-        <section className="hero-stage relative rounded-sm px-3 py-6 sm:px-6 sm:py-8">
-          <div className="grid items-center gap-8 lg:grid-cols-[minmax(0,168px)_minmax(0,1fr)_minmax(0,168px)] lg:gap-4">
+        <section className="hero-stage relative rounded-sm px-3 py-6 sm:px-6 sm:py-8 lg:py-10">
+          <div className="grid grid-cols-2 items-start gap-6 lg:grid-cols-[minmax(0,168px)_minmax(0,1fr)_minmax(0,168px)] lg:items-center lg:gap-4">
             <ConsoleRail
               label="status"
               className="order-2 lg:order-1"
@@ -207,7 +205,7 @@ export default function Dashboard() {
               ]}
             />
 
-            <div className="order-1 flex min-w-0 flex-col items-center gap-3 lg:order-2">
+            <div className="order-1 col-span-2 flex min-w-0 flex-col items-center gap-3 lg:order-2 lg:col-span-1">
               <h1 className="text-center font-mono text-[10px] font-normal uppercase tracking-[0.32em] text-primary/75">
                 {greet}, {user?.name?.split(" ")[0] ?? "Sir"}
               </h1>
@@ -583,10 +581,24 @@ function AutostartToggle() {
 
 // Concept-style signal ribbon: the thin waveform strip that closes the console,
 // reading the live voice state rather than a fake meter.
+// Three incommensurate terms, so the waveform reads as a signal instead of a
+// repeated motif now that there are 192 bars across the strip.
 const RIBBON_BARS = Array.from(
-  { length: 128 },
-  (_, i) => 0.14 + Math.abs(Math.sin(i * 0.62) * 0.6 + Math.sin(i * 0.19) * 0.4),
+  { length: 192 },
+  (_, i) =>
+    0.12 +
+    Math.abs(
+      Math.sin(i * 0.62) * 0.42 + Math.sin(i * 0.19) * 0.32 + Math.sin(i * 0.071) * 0.26,
+    ),
 );
+
+// Density tiers — 48 bars on phones, 96 from md, all 192 from xl. The bars flex
+// to share the strip, so no width ever pushes them past the clip edge.
+function ribbonTier(index: number) {
+  if (index % 4 === 0) return "";
+  if (index % 4 === 2) return "hidden md:block";
+  return "hidden xl:block";
+}
 
 function WaveRibbon({ state }: { state: string }) {
   const active = state === "listening" || state === "speaking";
@@ -596,14 +608,15 @@ function WaveRibbon({ state }: { state: string }) {
         {state}
       </span>
       <div
-        className="relative z-10 flex h-8 min-w-0 flex-1 items-center justify-between gap-[2px]"
+        className="relative z-10 flex h-9 min-w-0 flex-1 items-center gap-[2px]"
         aria-hidden
       >
         {RIBBON_BARS.map((height, index) => (
           <span
             key={index}
             className={cn(
-              "wave-bar block w-[3px] shrink-0 rounded-full bg-primary/70",
+              "wave-bar block min-w-0 flex-1 rounded-full bg-primary/70",
+              ribbonTier(index),
               !active && "opacity-25",
             )}
             style={{
