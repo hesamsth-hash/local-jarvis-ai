@@ -28,14 +28,18 @@ function IntentChip({ label }: { label: string }) {
 
 export function ChatPanel({ messages, busy }: ChatPanelProps) {
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    // Scroll the transcript itself, not the window — scrollIntoView dragged the
+    // whole page down on every message.
+    const el = scrollRef.current;
+    el?.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   }, [messages.length, busy]);
 
   return (
     <div className="relative flex h-full flex-col">
-      <div className="flex-1 space-y-4 overflow-y-auto p-4 sm:p-5">
+      <div ref={scrollRef} className="flex-1 space-y-4 overflow-y-auto p-4 sm:p-5">
         {messages.map((m) => {
           const isUser = m.role === "user";
           const isSystem = m.role === "system";

@@ -15,12 +15,13 @@ import {
   Terminal,
   HardDrive,
   Volume2,
+  X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useAuth } from "@/hooks/use-auth";
 import { useNavigate } from "react-router";import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { ChatPanel } from "@/components/jarvis/ChatPanel";
 import { FileDeck } from "@/components/jarvis/FileDeck";
@@ -39,6 +40,21 @@ import type { VoiceState } from "@/lib/jarvis/types";
 import { recall } from "@/lib/jarvis/memory";
 import { cn } from "@/lib/utils";
 
+type PanelId = "voice" | "brain" | "tools" | "memory" | "files";
+
+// One entry per tool panel — these are the buttons in the title bar.
+const PANELS: {
+  id: PanelId;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}[] = [
+  { id: "voice", label: "Voice", icon: Volume2 },
+  { id: "brain", label: "Brain", icon: BrainCircuit },
+  { id: "tools", label: "Tools", icon: Puzzle },
+  { id: "memory", label: "Memory", icon: Brain },
+  { id: "files", label: "Files", icon: FolderOpen },
+];
+
 export default function Dashboard() {
   const jarvis = useJarvis();
   const { user, signOut } = useAuth();
@@ -47,6 +63,10 @@ export default function Dashboard() {
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const [booting, setBooting] = useState(!isDesktop());
   const [sysInfo, setSysInfo] = useState<DesktopSystemInfo | null>(null);
+  // The five tool panels live behind the title-bar buttons now, so only one is
+  // ever mounted and the console can close them entirely.
+  const [panel, setPanel] = useState<PanelId | null>(null);
+  const activePanel = PANELS.find((item) => item.id === panel) ?? null;
   // Greeting + tagline are picked ONCE per session — not per render. With the
   // live stats chip re-rendering every 2s, per-render picks would flicker.
   const [greet] = useState(() => greeting());
@@ -64,7 +84,8 @@ export default function Dashboard() {
   }, []);
 
   useEffect(() => {
-    inputRef.current?.focus();
+    // preventScroll: plain focus() yanked the whole console down to the input.
+    inputRef.current?.focus({ preventScroll: true });
   }, []);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -113,7 +134,7 @@ export default function Dashboard() {
       {/* Title strip — the concept keeps one slim bar, not a toolbar. */}
       <header className="relative z-10 border-b border-primary/15 bg-background/60 backdrop-blur">
         <div className="hud-line absolute inset-x-0 bottom-0" />
-        <div className="mx-auto flex w-full max-w-7xl items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
+        <div className="mx-auto flex w-full max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
           <div className="flex min-w-0 items-center gap-2.5">
             <span className="flex size-7 shrink-0 items-center justify-center rounded-sm border border-primary/30 bg-primary/10 text-primary">
               <Cpu className="size-3.5" />
@@ -128,23 +149,26 @@ export default function Dashboard() {
             </div>
           </div>
 
-          <div className="hidden items-center gap-2.5 font-mono text-[9px] uppercase tracking-[0.26em] sm:flex">
-            <span className="flex items-center gap-1.5 text-muted-foreground">
-              <span
+          {/* Panel buttons — the concept's header nav, one per tool panel. */}
+          <div className="order-3 flex w-full items-center justify-center gap-1 sm:order-none sm:w-auto">
+            {PANELS.map(({ id, icon: Icon, label }) => (
+              <button
+                key={id}
+                type="button"
+                title={label}
+                aria-label={label}
+                aria-pressed={panel === id}
+                onClick={() => setPanel((current) => (current === id ? null : id))}
                 className={cn(
-                  "size-1.5 rounded-full",
-                  jarvis.llmStatus === "online" && jarvis.llm.enabled
-                    ? "bg-emerald-500 shadow-[0_0_6px_theme(colors.emerald.500)]"
-                    : "bg-muted-foreground/50",
+                  "flex size-8 items-center justify-center rounded-sm border transition-colors",
+                  panel === id
+                    ? "border-primary/45 bg-primary/15 text-primary ring-1 ring-primary/30"
+                    : "border-transparent text-muted-foreground hover:border-primary/25 hover:bg-primary/10 hover:text-primary",
                 )}
-              />
-              <BrainCircuit className="size-3" />
-              {jarvis.llmStatus === "online" && jarvis.llm.enabled
-                ? jarvis.llm.model || "llm online"
-                : "offline brain"}
-            </span>
-            <span className="h-3 w-px bg-primary/25" />
-            <span className="text-muted-foreground">on-device</span>
+              >
+                <Icon className="size-4" />
+              </button>
+            ))}
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
@@ -201,6 +225,14 @@ export default function Dashboard() {
                   key: "commands",
                   value: jarvis.commandCount == null ? "—" : String(jarvis.commandCount),
                 },
+                {
+                  icon: BrainCircuit,
+                  key: "brain",
+                  value:
+                    jarvis.llmStatus === "online" && jarvis.llm.enabled
+                      ? jarvis.llm.model || "llm online"
+                      : "offline",
+                },
                 { icon: Activity, key: "machine", value: machineChip(sysInfo) },
               ]}
             />
@@ -244,7 +276,7 @@ export default function Dashboard() {
         <WaveRibbon state={jarvis.voiceState} />
 
         {/* Working band — everything hands-on lives below the stage. */}
-        <div className="mt-4 grid flex-1 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,390px)]">
+        <div className="mt-4 grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,390px)]">
           <section className="flex min-w-0 flex-col gap-4">
           <SessionBrief
             voiceState={jarvis.voiceState}
@@ -256,7 +288,7 @@ export default function Dashboard() {
           />
 
           {/* Chat card */}
-          <div className="hud-panel flex min-h-[380px] flex-1 flex-col overflow-hidden rounded-md">
+          <div className="hud-panel flex h-[38vh] min-h-[300px] max-h-[460px] flex-col overflow-hidden rounded-md">
             <div className="flex items-center justify-between border-b border-primary/15 px-4 py-2">
               <p className="font-mono text-[10px] uppercase tracking-[0.3em] text-muted-foreground">
                 transcript
@@ -333,44 +365,26 @@ export default function Dashboard() {
 
         {/* Right column */}
         <aside className="flex min-w-0 flex-col gap-4">
-          <Tabs defaultValue="voice" className="hud-panel rounded-md">
-            <TabsList className="mx-3 mt-3 grid h-auto w-auto grid-cols-5 rounded-md border border-primary/15 bg-muted/40">
-              <TabsTrigger
-                value="voice"
-                className="gap-1 px-2 font-mono text-[11px] uppercase tracking-wider data-[state=active]:text-primary"
+          {panel && activePanel && (
+          <Tabs
+            value={panel}
+            onValueChange={(value) => setPanel(value as PanelId)}
+            className="hud-panel rounded-md"
+          >
+            <div className="flex items-center justify-between border-b border-primary/15 px-4 py-2">
+              <p className="flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.3em] text-muted-foreground">
+                <activePanel.icon className="size-3.5 text-primary" />
+                {activePanel.label}
+              </p>
+              <button
+                type="button"
+                aria-label={`Close ${activePanel.label}`}
+                onClick={() => setPanel(null)}
+                className="rounded-sm p-1 text-muted-foreground transition-colors hover:bg-primary/10 hover:text-primary"
               >
-                <Volume2 className="size-3.5" />
-                Voice
-              </TabsTrigger>
-              <TabsTrigger
-                value="brain"
-                className="gap-1 px-2 font-mono text-[11px] uppercase tracking-wider data-[state=active]:text-primary"
-              >
-                <BrainCircuit className="size-3.5" />
-                Brain
-              </TabsTrigger>
-              <TabsTrigger
-                value="tools"
-                className="gap-1 px-2 font-mono text-[11px] uppercase tracking-wider data-[state=active]:text-primary"
-              >
-                <Puzzle className="size-3.5" />
-                Tools
-              </TabsTrigger>
-              <TabsTrigger
-                value="memory"
-                className="gap-1 px-2 font-mono text-[11px] uppercase tracking-wider data-[state=active]:text-primary"
-              >
-                <Brain className="size-3.5" />
-                Memory
-              </TabsTrigger>
-              <TabsTrigger
-                value="files"
-                className="gap-1 px-2 font-mono text-[11px] uppercase tracking-wider data-[state=active]:text-primary"
-              >
-                <FolderOpen className="size-3.5" />
-                Files
-              </TabsTrigger>
-            </TabsList>
+                <X className="size-3.5" />
+              </button>
+            </div>
             <TabsContent value="voice" className="px-0 pb-3">
               <VoiceControls
                 engines={jarvis.engines}
@@ -443,6 +457,7 @@ export default function Dashboard() {
               />
             </TabsContent>
           </Tabs>
+          )}
 
           {/* History card */}
           <div className="hud-panel rounded-md">
