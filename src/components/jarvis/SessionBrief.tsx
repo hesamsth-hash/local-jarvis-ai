@@ -48,11 +48,13 @@ export function SessionBrief({
       className="hud-panel overflow-hidden rounded-md"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 sm:px-4">
-        <button
+        <motion.button
           type="button"
           onClick={() => setOpen((current) => !current)}
           aria-expanded={open}
-          className="flex min-w-0 items-center gap-2.5 rounded-sm py-1 pr-1 text-left transition-colors hover:text-primary"
+          whileTap={{ scale: 0.985 }}
+          transition={{ type: "spring", stiffness: 500, damping: 30 }}
+          className="group relative flex min-w-0 items-center gap-2.5 rounded-sm px-1 py-1 text-left transition-colors hover:text-primary"
         >
           <span className="hud-chip flex size-7 shrink-0 items-center justify-center rounded-sm">
             <Radio className={cn("size-3.5", signalActive && "animate-pulse")} />
@@ -65,13 +67,16 @@ export function SessionBrief({
               {voiceState} · {mode}
             </span>
           </span>
-          <ChevronDown
-            className={cn(
-              "size-3.5 shrink-0 text-muted-foreground transition-transform",
-              open && "rotate-180",
-            )}
-          />
-        </button>
+          <motion.span
+            aria-hidden
+            animate={{ rotate: open ? 180 : 0 }}
+            transition={{ type: "spring", stiffness: 320, damping: 24 }}
+            className="flex size-5 shrink-0 items-center justify-center rounded-sm border border-primary/20 text-muted-foreground transition-colors group-hover:border-primary/50 group-hover:text-primary"
+          >
+            <ChevronDown className="size-3.5" />
+          </motion.span>
+          <span className="absolute inset-x-0 bottom-0 h-px origin-left scale-x-0 bg-primary/60 transition-transform duration-300 group-hover:scale-x-100" />
+        </motion.button>
 
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="mr-1 hidden items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-emerald-500 sm:flex">
@@ -95,7 +100,7 @@ export function SessionBrief({
             initial={{ height: 0, opacity: 0 }}
             animate={{ height: "auto", opacity: 1 }}
             exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.22, ease: "easeInOut" }}
+            transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
             className="overflow-hidden border-t border-primary/15"
           >
             <div className="grid gap-3 p-3 sm:grid-cols-[1.15fr_1fr] sm:p-4">

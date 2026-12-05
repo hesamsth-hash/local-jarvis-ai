@@ -40,7 +40,7 @@ import type { VoiceState } from "@/lib/jarvis/types";
 import { recall } from "@/lib/jarvis/memory";
 import { cn } from "@/lib/utils";
 
-type PanelId = "voice" | "brain" | "tools" | "memory" | "files";
+type PanelId = "voice" | "brain" | "tools" | "memory" | "files" | "log";
 
 // One entry per tool panel — these are the buttons in the title bar.
 const PANELS: {
@@ -53,6 +53,7 @@ const PANELS: {
   { id: "tools", label: "Tools", icon: Puzzle },
   { id: "memory", label: "Memory", icon: Brain },
   { id: "files", label: "Files", icon: FolderOpen },
+  { id: "log", label: "Log", icon: History },
 ];
 
 export default function Dashboard() {
@@ -151,24 +152,37 @@ export default function Dashboard() {
 
           {/* Panel buttons — the concept's header nav, one per tool panel. */}
           <div className="order-3 flex w-full items-center justify-center gap-1 sm:order-none sm:w-auto">
-            {PANELS.map(({ id, icon: Icon, label }) => (
-              <button
-                key={id}
-                type="button"
-                title={label}
-                aria-label={label}
-                aria-pressed={panel === id}
-                onClick={() => setPanel((current) => (current === id ? null : id))}
-                className={cn(
-                  "flex size-8 items-center justify-center rounded-sm border transition-colors",
-                  panel === id
-                    ? "border-primary/45 bg-primary/15 text-primary ring-1 ring-primary/30"
-                    : "border-transparent text-muted-foreground hover:border-primary/25 hover:bg-primary/10 hover:text-primary",
-                )}
-              >
-                <Icon className="size-4" />
-              </button>
-            ))}
+            {PANELS.map(({ id, icon: Icon, label }) => {
+              const active = panel === id;
+              return (
+                <motion.button
+                  key={id}
+                  type="button"
+                  title={label}
+                  aria-label={label}
+                  aria-pressed={active}
+                  onClick={() => setPanel((current) => (current === id ? null : id))}
+                  whileHover={{ y: -2, scale: 1.06 }}
+                  whileTap={{ scale: 0.9 }}
+                  transition={{ type: "spring", stiffness: 440, damping: 24 }}
+                  className={cn(
+                    "group relative flex size-8 items-center justify-center rounded-sm",
+                    active ? "text-primary" : "text-muted-foreground hover:text-primary",
+                  )}
+                >
+                  {/* the lit plate travels between buttons instead of jumping */}
+                  {active && (
+                    <motion.span
+                      layoutId="panel-active-plate"
+                      transition={{ type: "spring", stiffness: 380, damping: 30 }}
+                      className="absolute inset-0 rounded-sm border border-primary/45 bg-primary/15 shadow-[0_0_18px_-4px_var(--primary)]"
+                    />
+                  )}
+                  <span className="absolute inset-x-1.5 bottom-0.5 h-px origin-left scale-x-0 bg-primary/50 transition-transform duration-300 group-hover:scale-x-100" />
+                  <Icon className="relative size-4 transition-transform duration-300 group-hover:scale-110" />
+                </motion.button>
+              );
+            })}
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
@@ -205,10 +219,10 @@ export default function Dashboard() {
         </div>
       </header>
 
-      <main className="relative z-10 mx-auto flex w-full max-w-7xl flex-1 flex-col px-4 pb-6 pt-4 sm:px-6">
+      <main className="relative z-10 mx-auto flex w-full max-w-7xl flex-1 flex-col px-4 pb-3 pt-3 sm:px-6">
         {/* Console stage — the reactor owns the middle; the rails carry readouts
             as bare mono text instead of boxed cards. */}
-        <section className="hero-stage relative rounded-sm px-3 py-6 sm:px-6 sm:py-8 lg:py-10">
+        <section className="hero-stage relative rounded-sm px-3 py-3 sm:px-6 sm:py-3">
           <div className="grid grid-cols-2 items-start gap-6 lg:grid-cols-[minmax(0,168px)_minmax(0,1fr)_minmax(0,168px)] lg:items-center lg:gap-4">
             <ConsoleRail
               label="status"
@@ -237,7 +251,7 @@ export default function Dashboard() {
               ]}
             />
 
-            <div className="order-1 col-span-2 flex min-w-0 flex-col items-center gap-3 lg:order-2 lg:col-span-1">
+            <div className="order-1 col-span-2 flex min-w-0 flex-col items-center gap-2 lg:order-2 lg:col-span-1">
               <h1 className="text-center font-mono text-[10px] font-normal uppercase tracking-[0.32em] text-primary/75">
                 {greet}, {user?.name?.split(" ")[0] ?? "Sir"}
               </h1>
@@ -276,7 +290,12 @@ export default function Dashboard() {
         <WaveRibbon state={jarvis.voiceState} />
 
         {/* Working band — everything hands-on lives below the stage. */}
-        <div className="mt-4 grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,390px)]">
+        <div
+          className={cn(
+            "mt-3 grid items-start gap-4",
+            panel && "lg:grid-cols-[minmax(0,1fr)_minmax(0,390px)]",
+          )}
+        >
           <section className="flex min-w-0 flex-col gap-4">
           <SessionBrief
             voiceState={jarvis.voiceState}
@@ -288,7 +307,7 @@ export default function Dashboard() {
           />
 
           {/* Chat card */}
-          <div className="hud-panel flex h-[38vh] min-h-[300px] max-h-[460px] flex-col overflow-hidden rounded-md">
+          <div className="hud-panel flex h-[clamp(190px,23vh,320px)] flex-col overflow-hidden rounded-md">
             <div className="flex items-center justify-between border-b border-primary/15 px-4 py-2">
               <p className="font-mono text-[10px] uppercase tracking-[0.3em] text-muted-foreground">
                 transcript
@@ -437,6 +456,43 @@ export default function Dashboard() {
             <TabsContent value="memory" className="max-h-[420px] overflow-y-auto px-0 pb-3">
               <MemoryPanel />
             </TabsContent>
+            <TabsContent value="log" className="px-0 pb-3">
+              <ScrollArea className="h-[clamp(230px,26vh,330px)]">
+                <div className="space-y-1 p-2">
+                  {(jarvis.history ?? []).length === 0 && (
+                    <p className="p-4 text-center font-mono text-xs text-muted-foreground">
+                      No commands executed yet.
+                    </p>
+                  )}
+                  <AnimatePresence initial={false}>
+                    {(jarvis.history ?? []).map((h) => (
+                      <motion.div
+                        key={h._id}
+                        initial={{ opacity: 0, y: 4 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        className="flex items-start gap-2.5 rounded-sm px-2.5 py-2 transition-colors hover:bg-primary/5"
+                      >
+                        <span
+                          className={cn(
+                            "mt-1.5 size-1.5 shrink-0 rounded-full",
+                            h.ok
+                              ? "bg-emerald-500 shadow-[0_0_6px_theme(colors.emerald.500)]"
+                              : "bg-destructive shadow-[0_0_6px_theme(colors.red.500)]",
+                          )}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate font-mono text-xs">{h.input}</p>
+                          <p className="truncate font-mono text-[10px] text-muted-foreground">
+                            {h.intent ?? "—"} · {h.inputMode} ·{" "}
+                            {new Date(h.createdAt).toLocaleTimeString()}
+                          </p>
+                        </div>
+                      </motion.div>
+                    ))}
+                  </AnimatePresence>
+                </div>
+              </ScrollArea>
+            </TabsContent>
             <TabsContent value="files" className="h-[420px] px-0 pb-3">
               <FileDeck
                 connected={jarvis.connected}
@@ -459,50 +515,6 @@ export default function Dashboard() {
           </Tabs>
           )}
 
-          {/* History card */}
-          <div className="hud-panel rounded-md">
-            <div className="flex items-center gap-2 border-b border-primary/15 px-4 py-3">
-              <History className="size-4 text-primary" />
-              <p className="font-mono text-[11px] uppercase tracking-[0.25em]">
-                Command log
-              </p>
-            </div>
-            <ScrollArea className="h-56">
-              <div className="space-y-1 p-2">
-                {(jarvis.history ?? []).length === 0 && (
-                  <p className="p-4 text-center font-mono text-xs text-muted-foreground">
-                    No commands executed yet.
-                  </p>
-                )}
-                <AnimatePresence initial={false}>
-                  {(jarvis.history ?? []).map((h) => (
-                    <motion.div
-                      key={h._id}
-                      initial={{ opacity: 0, y: 4 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      className="flex items-start gap-2.5 rounded-sm px-2.5 py-2 transition-colors hover:bg-primary/5"
-                    >
-                      <span
-                        className={cn(
-                          "mt-1.5 size-1.5 shrink-0 rounded-full",
-                          h.ok
-                            ? "bg-emerald-500 shadow-[0_0_6px_theme(colors.emerald.500)]"
-                            : "bg-destructive shadow-[0_0_6px_theme(colors.red.500)]",
-                        )}
-                      />
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate font-mono text-xs">{h.input}</p>
-                        <p className="truncate font-mono text-[10px] text-muted-foreground">
-                          {h.intent ?? "—"} · {h.inputMode} ·{" "}
-                          {new Date(h.createdAt).toLocaleTimeString()}
-                        </p>
-                      </div>
-                    </motion.div>
-                  ))}
-                </AnimatePresence>
-              </div>
-            </ScrollArea>
-          </div>
         </aside>
         </div>
       </main>
@@ -618,7 +630,7 @@ function ribbonTier(index: number) {
 function WaveRibbon({ state }: { state: string }) {
   const active = state === "listening" || state === "speaking";
   return (
-    <div className="wave-ribbon mt-4 flex items-center gap-3 overflow-hidden px-1 py-2">
+    <div className="wave-ribbon mt-3 flex items-center gap-3 overflow-hidden px-1 py-2">
       <span className="relative z-10 shrink-0 pl-1 font-mono text-[9px] uppercase tracking-[0.3em] text-primary">
         {state}
       </span>

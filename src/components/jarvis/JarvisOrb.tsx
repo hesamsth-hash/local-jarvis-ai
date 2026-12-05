@@ -104,7 +104,8 @@ export function JarvisOrb({
         className={cn(
           "orb-stage relative",
           size === "hero"
-            ? "size-60 sm:size-72 lg:size-80 xl:size-96 2xl:size-[26rem]"
+            ? // viewport-height driven so stage + ribbon + band always fit one screen
+              "size-[clamp(9rem,32vh,20rem)]"
             : "size-44 sm:size-52",
         )}
       >
