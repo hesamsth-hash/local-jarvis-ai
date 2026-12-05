@@ -102,7 +102,7 @@ export default function Dashboard() {
   };
 
   return (
-    <div className="bg-grid scanlines relative flex min-h-screen flex-col bg-background text-foreground">
+    <div className="bg-grid scanlines relative flex min-h-[100dvh] flex-col bg-background text-foreground lg:h-[100dvh] lg:min-h-0 lg:overflow-hidden">
       <div className="aurora" />
 
       {/* Boot sequence — pure overlay, native builds start instantly */}
@@ -133,7 +133,7 @@ export default function Dashboard() {
       </AnimatePresence>
 
       {/* Title strip — the concept keeps one slim bar, not a toolbar. */}
-      <header className="relative z-10 border-b border-primary/15 bg-background/60 backdrop-blur">
+      <header className="relative z-10 shrink-0 border-b border-primary/15 bg-background/60 backdrop-blur">
         <div className="hud-line absolute inset-x-0 bottom-0" />
         <div className="mx-auto flex w-full max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
           <div className="flex min-w-0 items-center gap-2.5">
@@ -219,10 +219,10 @@ export default function Dashboard() {
         </div>
       </header>
 
-      <main className="relative z-10 mx-auto flex w-full max-w-7xl flex-1 flex-col px-4 pb-3 pt-3 sm:px-6">
+      <main className="relative z-10 mx-auto flex w-full max-w-7xl flex-1 flex-col px-4 pb-3 pt-3 sm:px-6 lg:min-h-0 lg:overflow-hidden">
         {/* Console stage — the reactor owns the middle; the rails carry readouts
             as bare mono text instead of boxed cards. */}
-        <section className="hero-stage relative rounded-sm px-3 py-3 sm:px-6 sm:py-3">
+        <section className="hero-stage relative shrink-0 rounded-sm px-3 py-3 sm:px-6">
           <div className="grid grid-cols-2 items-start gap-6 lg:grid-cols-[minmax(0,168px)_minmax(0,1fr)_minmax(0,168px)] lg:items-center lg:gap-4">
             <ConsoleRail
               label="status"
@@ -292,11 +292,11 @@ export default function Dashboard() {
         {/* Working band — everything hands-on lives below the stage. */}
         <div
           className={cn(
-            "mt-3 grid items-start gap-4",
+            "mt-3 grid items-start gap-4 lg:min-h-0 lg:flex-1",
             panel && "lg:grid-cols-[minmax(0,1fr)_minmax(0,390px)]",
           )}
         >
-          <section className="flex min-w-0 flex-col gap-4">
+          <section className="flex min-w-0 flex-col gap-4 lg:min-h-0 lg:overflow-y-auto lg:pr-1">
           <SessionBrief
             voiceState={jarvis.voiceState}
             wakeWord={jarvis.wakeWord}
@@ -307,7 +307,7 @@ export default function Dashboard() {
           />
 
           {/* Chat card */}
-          <div className="hud-panel flex h-[clamp(190px,23vh,320px)] flex-col overflow-hidden rounded-md">
+          <div className="hud-panel flex h-[clamp(190px,23vh,320px)] flex-col overflow-hidden rounded-md lg:h-auto lg:min-h-[200px] lg:flex-1">
             <div className="flex items-center justify-between border-b border-primary/15 px-4 py-2">
               <p className="font-mono text-[10px] uppercase tracking-[0.3em] text-muted-foreground">
                 transcript
@@ -383,12 +383,12 @@ export default function Dashboard() {
         </section>
 
         {/* Right column */}
-        <aside className="flex min-w-0 flex-col gap-4">
+        <aside className="flex min-w-0 flex-col gap-4 lg:min-h-0 lg:overflow-hidden">
           {panel && activePanel && (
           <Tabs
             value={panel}
             onValueChange={(value) => setPanel(value as PanelId)}
-            className="hud-panel rounded-md"
+            className="hud-panel flex min-h-0 flex-col rounded-md lg:max-h-full lg:flex-1"
           >
             <div className="flex items-center justify-between border-b border-primary/15 px-4 py-2">
               <p className="flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.3em] text-muted-foreground">
@@ -404,7 +404,7 @@ export default function Dashboard() {
                 <X className="size-3.5" />
               </button>
             </div>
-            <TabsContent value="voice" className="px-0 pb-3">
+            <TabsContent value="voice" className="min-h-0 overflow-y-auto px-0 pb-3 lg:flex-1">
               <VoiceControls
                 engines={jarvis.engines}
                 voice={jarvis.voice}
@@ -435,7 +435,7 @@ export default function Dashboard() {
                 }
               />
             </TabsContent>
-            <TabsContent value="brain" className="px-0 pb-3">
+            <TabsContent value="brain" className="min-h-0 overflow-y-auto px-0 pb-3 lg:flex-1">
               <ModelSettings
                 config={jarvis.llm}
                 status={jarvis.llmStatus}
@@ -444,7 +444,7 @@ export default function Dashboard() {
                 onTest={() => void jarvis.handleTestLlm()}
               />
             </TabsContent>
-            <TabsContent value="tools" className="max-h-[520px] overflow-y-auto px-0 pb-3">
+            <TabsContent value="tools" className="min-h-0 max-h-[520px] overflow-y-auto px-0 pb-3 lg:max-h-none lg:flex-1">
               <AutostartToggle />
               <PluginBay
                 disabledTools={jarvis.disabledTools}
@@ -453,10 +453,10 @@ export default function Dashboard() {
                 onRemovePlugin={jarvis.uninstallPlugin}
               />
             </TabsContent>
-            <TabsContent value="memory" className="max-h-[420px] overflow-y-auto px-0 pb-3">
+            <TabsContent value="memory" className="min-h-0 max-h-[420px] overflow-y-auto px-0 pb-3 lg:max-h-none lg:flex-1">
               <MemoryPanel />
             </TabsContent>
-            <TabsContent value="log" className="px-0 pb-3">
+            <TabsContent value="log" className="min-h-0 overflow-y-auto px-0 pb-3 lg:flex-1">
               <ScrollArea className="h-[clamp(230px,26vh,330px)]">
                 <div className="space-y-1 p-2">
                   {(jarvis.history ?? []).length === 0 && (
@@ -493,7 +493,7 @@ export default function Dashboard() {
                 </div>
               </ScrollArea>
             </TabsContent>
-            <TabsContent value="files" className="h-[420px] px-0 pb-3">
+            <TabsContent value="files" className="min-h-0 overflow-y-auto px-0 pb-3 lg:flex-1">
               <FileDeck
                 connected={jarvis.connected}
                 rootLabel={jarvis.rootLabel}
@@ -630,7 +630,7 @@ function ribbonTier(index: number) {
 function WaveRibbon({ state }: { state: string }) {
   const active = state === "listening" || state === "speaking";
   return (
-    <div className="wave-ribbon mt-3 flex items-center gap-3 overflow-hidden px-1 py-2">
+    <div className="wave-ribbon mt-3 flex shrink-0 items-center gap-3 overflow-hidden px-1 py-2">
       <span className="relative z-10 shrink-0 pl-1 font-mono text-[9px] uppercase tracking-[0.3em] text-primary">
         {state}
       </span>
