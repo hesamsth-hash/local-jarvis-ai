@@ -1,5 +1,7 @@
-import { motion } from "framer-motion";
+import { AnimatePresence, motion } from "framer-motion";
+import { useState } from "react";
 import {
+  ChevronDown,
   Eye,
   Focus,
   LockKeyhole,
@@ -34,6 +36,9 @@ export function SessionBrief({
 }: SessionBriefProps) {
   const signalActive = voiceState === "listening" || voiceState === "speaking";
   const mode = handsFree ? "hands-free" : wakeWord ? "wake word armed" : "push to talk";
+  // The tiles and the audio HUD repeat what the console rails already show, so
+  // the card stays a single bar unless it is opened.
+  const [open, setOpen] = useState(false);
 
   return (
     <motion.div
@@ -42,75 +47,113 @@ export function SessionBrief({
       transition={{ duration: 0.35, delay: 0.1 }}
       className="hud-panel overflow-hidden rounded-md"
     >
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-primary/15 px-4 py-3">
-        <div className="flex items-center gap-2.5">
-          <span className="hud-chip flex size-8 items-center justify-center rounded-sm">
-            <Radio className={cn("size-4", signalActive && "animate-pulse")} />
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 sm:px-4">
+        <button
+          type="button"
+          onClick={() => setOpen((current) => !current)}
+          aria-expanded={open}
+          className="flex min-w-0 items-center gap-2.5 rounded-sm py-1 pr-1 text-left transition-colors hover:text-primary"
+        >
+          <span className="hud-chip flex size-7 shrink-0 items-center justify-center rounded-sm">
+            <Radio className={cn("size-3.5", signalActive && "animate-pulse")} />
           </span>
-          <div>
-            <p className="font-mono text-[10px] uppercase tracking-[0.28em] text-primary">
+          <span className="min-w-0">
+            <span className="block font-mono text-[10px] uppercase tracking-[0.28em] text-primary">
               session brief
-            </p>
-            <p className="text-xs text-muted-foreground">
-              Continuity, signal, and guardrails are active.
-            </p>
-          </div>
-        </div>
-        <div className="flex items-center gap-2 font-mono text-[10px] uppercase tracking-wider text-emerald-500">
-          <span className="size-1.5 rounded-full bg-emerald-500 shadow-[0_0_8px_theme(colors.emerald.500)]" />
-          local session
+            </span>
+            <span className="block truncate font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+              {voiceState} · {mode}
+            </span>
+          </span>
+          <ChevronDown
+            className={cn(
+              "size-3.5 shrink-0 text-muted-foreground transition-transform",
+              open && "rotate-180",
+            )}
+          />
+        </button>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="mr-1 hidden items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-emerald-500 sm:flex">
+            <span className="size-1.5 rounded-full bg-emerald-500 shadow-[0_0_8px_theme(colors.emerald.500)]" />
+            local session
+          </span>
+          <QuickAction icon={Focus} label="Focus 25m" onClick={() => onCommand("focus 25")} />
+          <QuickAction icon={Eye} label="See screen" onClick={() => onCommand("screen")} />
+          <QuickAction
+            icon={MemoryStick}
+            label="Recall memory"
+            onClick={() => onCommand("list memory")}
+          />
         </div>
       </div>
 
-      <div className="grid gap-3 p-3 sm:grid-cols-[1.15fr_1fr] sm:p-4">
-        <div className="rounded-sm border border-primary/15 bg-primary/[0.035] p-3">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <p className="flex items-center gap-1.5 text-xs font-medium">
-                <Mic2 className="size-3.5 text-primary" />
-                Reactive audio HUD
-              </p>
-              <p className="mt-1 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
-                {voiceState} · {mode}
-              </p>
+      <AnimatePresence initial={false}>
+        {open && (
+          <motion.div
+            key="brief-body"
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: "auto", opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={{ duration: 0.22, ease: "easeInOut" }}
+            className="overflow-hidden border-t border-primary/15"
+          >
+            <div className="grid gap-3 p-3 sm:grid-cols-[1.15fr_1fr] sm:p-4">
+              <div className="rounded-sm border border-primary/15 bg-primary/[0.035] p-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <p className="flex items-center gap-1.5 text-xs font-medium">
+                      <Mic2 className="size-3.5 text-primary" />
+                      Reactive audio HUD
+                    </p>
+                    <p className="mt-1 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+                      {voiceState} · {mode}
+                    </p>
+                  </div>
+                  <span className="font-mono text-[10px] text-muted-foreground">16kHz</span>
+                </div>
+                <div
+                  className="mt-4 flex h-8 items-center justify-between gap-1"
+                  aria-label="Audio activity waveform"
+                >
+                  {SIGNAL_BARS.map((height, index) => (
+                    <span
+                      key={index}
+                      className={cn(
+                        "wave-bar block w-[4px] shrink-0 rounded-full bg-primary/70",
+                        !signalActive && "opacity-35",
+                      )}
+                      style={{
+                        height: `${Math.max(18, height * 100)}%`,
+                        animationDelay: `${index * 0.08}s`,
+                        animationPlayState: signalActive ? "running" : "paused",
+                      }}
+                    />
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <StatusTile icon={MemoryStick} label="Context" value={`${memoryCount} memories`} />
+                <StatusTile icon={LockKeyhole} label="Safety" value="confirm gates" />
+                <StatusTile icon={Eye} label="Vision" value="on request" />
+                <StatusTile
+                  icon={ShieldCheck}
+                  label="Workspace"
+                  value={workspace ?? "not connected"}
+                />
+              </div>
             </div>
-            <span className="font-mono text-[10px] text-muted-foreground">16kHz</span>
-          </div>
-          <div className="mt-4 flex h-8 items-center justify-between gap-1" aria-label="Audio activity waveform">
-            {SIGNAL_BARS.map((height, index) => (
-              <span
-                key={index}
-                className={cn(
-                  "wave-bar block w-[4px] shrink-0 rounded-full bg-primary/70",
-                  !signalActive && "opacity-35",
-                )}
-                style={{
-                  height: `${Math.max(18, height * 100)}%`,
-                  animationDelay: `${index * 0.08}s`,
-                  animationPlayState: signalActive ? "running" : "paused",
-                }}
-              />
-            ))}
-          </div>
-        </div>
 
-        <div className="grid grid-cols-2 gap-2">
-          <StatusTile icon={MemoryStick} label="Context" value={`${memoryCount} memories`} />
-          <StatusTile icon={LockKeyhole} label="Safety" value="confirm gates" />
-          <StatusTile icon={Eye} label="Vision" value="on request" />
-          <StatusTile icon={ShieldCheck} label="Workspace" value={workspace ?? "not connected"} />
-        </div>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-2 border-t border-primary/15 px-3 py-3 sm:px-4">
-        <span className="mr-1 flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
-          <Sparkles className="size-3 text-primary" />
-          ready actions
-        </span>
-        <QuickAction icon={Focus} label="Focus 25m" onClick={() => onCommand("focus 25")} />
-        <QuickAction icon={Eye} label="See screen" onClick={() => onCommand("screen")} />
-        <QuickAction icon={MemoryStick} label="Recall memory" onClick={() => onCommand("list memory")} />
-      </div>
+            <div className="flex flex-wrap items-center gap-2 border-t border-primary/15 px-3 py-2.5 sm:px-4">
+              <span className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+                <Sparkles className="size-3 text-primary" />
+                Continuity, signal, and guardrails are active.
+              </span>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </motion.div>
   );
 }
