@@ -8,6 +8,7 @@ import {
   Download,
   FolderOpen,
   History,
+  Menu,
   Puzzle,
   Send,
   ShieldCheck,
@@ -74,6 +75,8 @@ export default function Dashboard() {
   // The five tool panels live behind the title-bar buttons now, so only one is
   // ever mounted and the console can close them entirely.
   const [panel, setPanel] = useState<PanelId | null>(null);
+  // The six panel buttons live behind one corner button now, in a slide-over.
+  const [menuOpen, setMenuOpen] = useState(false);
   const activePanel = PANELS.find((item) => item.id === panel) ?? null;
   // Greeting + tagline are picked ONCE per session — not per render. With the
   // live stats chip re-rendering every 2s, per-render picks would flicker.
@@ -115,6 +118,16 @@ export default function Dashboard() {
     // preventScroll: plain focus() yanked the whole console down to the input.
     inputRef.current?.focus({ preventScroll: true });
   }, []);
+
+  // Escape closes the panel drawer, like any native menu.
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [menuOpen]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && !e.shiftKey) {
@@ -177,41 +190,6 @@ export default function Dashboard() {
             </div>
           </div>
 
-          {/* Panel buttons — the concept's header nav, one per tool panel. */}
-          <div className="order-3 flex w-full items-center justify-center gap-1 sm:order-none sm:w-auto">
-            {PANELS.map(({ id, icon: Icon, label }) => {
-              const active = panel === id;
-              return (
-                <motion.button
-                  key={id}
-                  type="button"
-                  title={label}
-                  aria-label={label}
-                  aria-pressed={active}
-                  onClick={() => setPanel((current) => (current === id ? null : id))}
-                  whileHover={{ y: -2, scale: 1.06 }}
-                  whileTap={{ scale: 0.9 }}
-                  transition={{ type: "spring", stiffness: 440, damping: 24 }}
-                  className={cn(
-                    "group relative flex size-8 items-center justify-center rounded-sm",
-                    active ? "text-primary" : "text-muted-foreground hover:text-primary",
-                  )}
-                >
-                  {/* the lit plate travels between buttons instead of jumping */}
-                  {active && (
-                    <motion.span
-                      layoutId="panel-active-plate"
-                      transition={{ type: "spring", stiffness: 380, damping: 30 }}
-                      className="absolute inset-0 rounded-sm border border-primary/45 bg-primary/15 shadow-[0_0_18px_-4px_var(--primary)]"
-                    />
-                  )}
-                  <span className="absolute inset-x-1.5 bottom-0.5 h-px origin-left scale-x-0 bg-primary/50 transition-transform duration-300 group-hover:scale-x-100" />
-                  <Icon className="relative size-4 transition-transform duration-300 group-hover:scale-110" />
-                </motion.button>
-              );
-            })}
-          </div>
-
           <div className="flex shrink-0 items-center gap-2">
             {canInstall && !standalone && (
               <Button
@@ -242,9 +220,123 @@ export default function Dashboard() {
                 </Button>
               </>
             )}
+            <motion.button
+              type="button"
+              aria-label="Open panels"
+              aria-expanded={menuOpen}
+              title="Panels"
+              onClick={() => setMenuOpen((open) => !open)}
+              whileTap={{ scale: 0.92 }}
+              transition={{ type: "spring", stiffness: 440, damping: 26 }}
+              className={cn(
+                "relative ml-1 flex size-9 items-center justify-center rounded-sm border transition-colors",
+                menuOpen || panel
+                  ? "border-primary/50 bg-primary/15 text-primary"
+                  : "border-primary/25 text-muted-foreground hover:border-primary/50 hover:text-primary",
+              )}
+            >
+              <Menu className="size-4" />
+              {panel && !menuOpen && (
+                <span className="absolute right-1 top-1 size-1.5 rounded-full bg-primary shadow-[0_0_6px_var(--primary)]" />
+              )}
+            </motion.button>
           </div>
         </div>
       </header>
+
+      {/* Corner button → slide-over with one entry per panel. */}
+      <AnimatePresence>
+        {menuOpen && (
+          <motion.div
+            key="panel-menu"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.18 }}
+            className="fixed inset-0 z-40 flex justify-end"
+          >
+            <button
+              type="button"
+              aria-label="Close panels"
+              onClick={() => setMenuOpen(false)}
+              className="absolute inset-0 cursor-default bg-background/70 backdrop-blur-sm"
+            />
+            <motion.nav
+              initial={{ x: "100%" }}
+              animate={{ x: 0 }}
+              exit={{ x: "100%" }}
+              transition={{ type: "spring", stiffness: 300, damping: 32 }}
+              className="relative flex h-full w-[min(19rem,86vw)] flex-col border-l border-primary/25 bg-background/95"
+              aria-label="Panels"
+            >
+              <div className="flex items-center justify-between border-b border-primary/15 px-4 py-3">
+                <p className="font-mono text-[10px] uppercase tracking-[0.3em] text-primary">
+                  panels
+                </p>
+                <button
+                  type="button"
+                  aria-label="Close panels"
+                  onClick={() => setMenuOpen(false)}
+                  className="rounded-sm p-1 text-muted-foreground transition-colors hover:bg-primary/10 hover:text-primary"
+                >
+                  <X className="size-4" />
+                </button>
+              </div>
+              <ul className="flex-1 space-y-1 overflow-y-auto p-3">
+                {PANELS.map(({ id, icon: Icon, label }, index) => {
+                  const active = panel === id;
+                  return (
+                    <motion.li
+                      key={id}
+                      initial={{ opacity: 0, x: 16 }}
+                      animate={{ opacity: 1, x: 0 }}
+                      transition={{ delay: 0.04 * index, stiffness: 400, type: "spring" }}
+                    >
+                      <button
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => {
+                          setPanel((current) => (current === id ? null : id));
+                          setMenuOpen(false);
+                        }}
+                        className={cn(
+                          "group flex w-full items-center gap-3 rounded-sm border px-3 py-2.5 text-left transition-colors",
+                          active
+                            ? "border-primary/50 bg-primary/15 text-primary"
+                            : "border-transparent text-foreground/85 hover:border-primary/30 hover:bg-primary/5 hover:text-primary",
+                        )}
+                      >
+                        <span
+                          className={cn(
+                            "flex size-8 shrink-0 items-center justify-center rounded-sm border",
+                            active
+                              ? "border-primary/50 bg-primary/15"
+                              : "border-primary/20 bg-primary/5 group-hover:border-primary/40",
+                          )}
+                        >
+                          <Icon className="size-4" />
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block font-mono text-[11px] uppercase tracking-[0.22em]">
+                            {label}
+                          </span>
+                          <span className="block font-mono text-[9px] uppercase tracking-wider text-muted-foreground">
+                            {active ? "open · tap to close" : "tap to open"}
+                          </span>
+                        </span>
+                        <span className="h-px w-6 bg-primary/40 opacity-0 transition-opacity group-hover:opacity-100" />
+                      </button>
+                    </motion.li>
+                  );
+                })}
+              </ul>
+              <p className="border-t border-primary/15 px-4 py-3 font-mono text-[9px] uppercase tracking-[0.2em] text-muted-foreground/60">
+                esc closes · one panel at a time
+              </p>
+            </motion.nav>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       <main className="relative z-10 mx-auto flex w-full max-w-7xl flex-1 flex-col px-4 pb-3 pt-3 sm:px-6 lg:min-h-0 lg:overflow-hidden">
         {/* Console stage — the reactor owns the middle; the rails carry readouts
