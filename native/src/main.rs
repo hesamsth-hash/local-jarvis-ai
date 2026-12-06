@@ -391,9 +391,9 @@ fn install_style(ctx: &egui::Context) {
     style.visuals.window_fill = BG;
     style.visuals.extreme_bg_color = Color32::from_rgb(6, 11, 19);
     style.visuals.override_text_color = Some(TEXT);
-    style.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
+    style.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, LINE);
     style.visuals.selection.bg_fill = Color32::from_rgb(16, 64, 84);
-    style.visuals.selection.stroke = Stroke::new(1.0, CYAN);
+    style.visuals.selection.stroke = Stroke::new(1.0_f32, CYAN);
     ctx.set_style(style);
 }
 
@@ -401,7 +401,7 @@ fn panel_frame(margin: f32) -> egui::Frame {
     egui::Frame::none()
         .fill(PANEL)
         .inner_margin(egui::Margin::same(margin))
-        .stroke(Stroke::new(1.0, LINE))
+        .stroke(Stroke::new(1.0_f32, LINE))
 }
 
 fn section_label(ui: &mut egui::Ui, text: &str) {

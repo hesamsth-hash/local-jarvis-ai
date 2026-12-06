@@ -22,11 +22,11 @@ pub fn draw(painter: &Painter, center: Pos2, radius: f32, time: f64, state: &Orb
     let live = 0.55 + 0.45 * breathe + energy * 0.6;
 
     // --- outer housing -----------------------------------------------------
-    painter.circle_stroke(center, radius, Stroke::new(1.0, accent.gamma_multiply(0.14)));
+    painter.circle_stroke(center, radius, Stroke::new(1.0_f32, accent.gamma_multiply(0.14)));
     painter.circle_stroke(
         center,
         radius * 0.88,
-        Stroke::new(1.0, accent.gamma_multiply(0.08)),
+        Stroke::new(1.0_f32, accent.gamma_multiply(0.08)),
     );
 
     // --- tick ring ---------------------------------------------------------
@@ -38,7 +38,10 @@ pub fn draw(painter: &Painter, center: Pos2, radius: f32, time: f64, state: &Orb
         let alpha = if major { 0.42 } else { 0.18 };
         painter.line_segment(
             [on_circle(center, inner, angle), on_circle(center, outer, angle)],
-            Stroke::new(if major { 1.4 } else { 1.0 }, accent.gamma_multiply(alpha)),
+            Stroke::new(
+                if major { 1.4_f32 } else { 1.0_f32 },
+                accent.gamma_multiply(alpha),
+            ),
         );
     }
 
@@ -53,7 +56,7 @@ pub fn draw(painter: &Painter, center: Pos2, radius: f32, time: f64, state: &Orb
         painter.circle_stroke(
             center,
             radius * scale,
-            Stroke::new(1.0, accent.gamma_multiply(alpha)),
+            Stroke::new(1.0_f32, accent.gamma_multiply(alpha)),
         );
     }
 
@@ -66,7 +69,7 @@ pub fn draw(painter: &Painter, center: Pos2, radius: f32, time: f64, state: &Orb
                 on_circle(center, radius * 0.40, angle),
                 on_circle(center, radius * (0.40 + len), angle),
             ],
-            Stroke::new(1.0, accent.gamma_multiply(0.12 + energy * 0.25)),
+            Stroke::new(1.0_f32, accent.gamma_multiply(0.12 + energy * 0.25)),
         );
     }
 
@@ -110,7 +113,7 @@ fn arc(
                 on_circle(center, radius, a)
             })
             .collect();
-        painter.add(Shape::line(points, Stroke::new(2.0, color)));
+        painter.add(Shape::line(points, Stroke::new(2.0_f32, color)));
     }
 }
 
