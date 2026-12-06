@@ -911,6 +911,26 @@ pub struct CaptureResult {
     stderr: String,
 }
 
+/// Stop a shell AND everything it started. `Child::kill` only reaps the
+/// immediate process (cmd.exe / sh), which would leave the real work running
+/// after a timeout — the opposite of failing safely.
+fn kill_tree(child: &mut std::process::Child) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let pid = child.id().to_string();
+        let _ = std::process::Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &pid])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 #[tauri::command]
 fn run_capture(script: String, timeout_ms: Option<u64>) -> CaptureResult {
     use std::io::Read;
@@ -919,8 +939,11 @@ fn run_capture(script: String, timeout_ms: Option<u64>) -> CaptureResult {
 
     #[cfg(target_os = "windows")]
     let mut cmd = {
+        use std::os::windows::process::CommandExt;
         let mut c = Command::new("cmd");
         c.args(["/C", &script]);
+        // No console window: this runs on every disk listing.
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         c
     };
     #[cfg(not(target_os = "windows"))]
@@ -967,7 +990,9 @@ fn run_capture(script: String, timeout_ms: Option<u64>) -> CaptureResult {
         buf
     });
 
-    let limit = Duration::from_millis(timeout_ms.unwrap_or(15_000));
+    // Clamp: a zero/gigantic timeout would either kill instantly or hang the
+    // UI call forever.
+    let limit = Duration::from_millis(timeout_ms.unwrap_or(15_000).clamp(250, 120_000));
     let start = Instant::now();
     let mut status: Option<std::process::ExitStatus> = None;
     loop {
@@ -978,8 +1003,7 @@ fn run_capture(script: String, timeout_ms: Option<u64>) -> CaptureResult {
             }
             Ok(None) => {
                 if start.elapsed() > limit {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    kill_tree(&mut child);
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(25));

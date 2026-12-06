@@ -18,7 +18,12 @@ import {
   type RootPermission,
 } from "@/lib/jarvis/fs-tools";
 import { androidFs, androidFsSupported } from "@/lib/jarvis/android-fs";
-import { desktopFs, desktopFsSupported } from "@/lib/jarvis/desktop-fs";
+import {
+  desktopFs,
+  desktopFsIssue,
+  desktopFsReady,
+  desktopFsSupported,
+} from "@/lib/jarvis/desktop-fs";
 import { startWakeWord, wakeWordSupported, type WakeHandle } from "@/lib/jarvis/wake-word";
 import { runBrain, type BrainResult } from "@/lib/jarvis/brain";
 import { ttsEngine } from "@/lib/jarvis/kokoro-tts";
@@ -539,24 +544,44 @@ export function useJarvis() {
   }, [handleTestLlm]);
 
   // ---------- filesystem ----------
-  const refreshFs = useCallback(async (path = "") => {
-    if (!hasRoot()) {
-      setConnected(false);
-      setRootLabel(null);
-      setFsEntries([]);
-      return;
-    }
-    setFsLoading(true);
-    try {
-      const { entries } = await listDir(path);
-      setFsEntries(entries);
-      setFsPath(path);
-    } catch {
-      setFsEntries([]);
-    } finally {
-      setFsLoading(false);
-    }
-  }, []);
+  // A folder that fails to open says why. Swallowing it left an empty list that
+  // looked like an empty folder (missing PowerShell, denied path, locked file).
+  const fsErrorRef = useRef<string | null>(null);
+  const refreshFs = useCallback(
+    async (path = "") => {
+      if (!hasRoot()) {
+        setConnected(false);
+        setRootLabel(null);
+        setFsEntries([]);
+        return;
+      }
+      setFsLoading(true);
+      try {
+        const { entries } = await listDir(path);
+        setFsEntries(entries);
+        setFsPath(path);
+        fsErrorRef.current = null;
+      } catch (e) {
+        setFsEntries([]);
+        const message =
+          e instanceof Error && e.message
+            ? e.message
+            : `Could not open ${path || "the home folder"}.`;
+        if (fsErrorRef.current !== message) {
+          fsErrorRef.current = message;
+          pushMessage({
+            id: uid(),
+            role: "system",
+            content: `Files: ${message}`,
+            createdAt: Date.now(),
+          });
+        }
+      } finally {
+        setFsLoading(false);
+      }
+    },
+    [pushMessage],
+  );
 
   const connectFolder = useCallback(async () => {
     const handle = await pickRootFolder();
@@ -640,13 +665,28 @@ export function useJarvis() {
       }
       // Native desktop: browse the whole disk directly. WebView2 has no folder
       // picker, so this is what makes files usable in the packaged app at all.
+      // Only claim the disk once PowerShell has actually answered — otherwise
+      // fall through to the normal folder flow and say why.
       if (desktopFsSupported()) {
-        setBackend(desktopFs);
-        setConnected(true);
-        setSavedPermission("granted");
-        setRootLabel(desktopFs.name());
-        await refreshFs("");
-        return;
+        const ready = await desktopFsReady();
+        if (cancelled) return;
+        if (ready) {
+          setBackend(desktopFs);
+          setConnected(true);
+          setSavedPermission("granted");
+          setRootLabel(desktopFs.name());
+          await refreshFs("");
+          return;
+        }
+        const issue = desktopFsIssue();
+        if (issue) {
+          pushMessage({
+            id: uid(),
+            role: "system",
+            content: `Desktop files are off — ${issue}`,
+            createdAt: Date.now(),
+          });
+        }
       }
       const perm = await restoreRoot();
       if (cancelled) return;
