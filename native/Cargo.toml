@@ -1,0 +1,23 @@
+[package]
+name = "jarvis-native"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.77"
+description = "JARVIS — native desktop console. No webview, no browser, no HTML."
+
+[dependencies]
+# The only GUI dependency: egui via eframe. Everything is drawn by our own
+# painter code, so there is no web engine in the binary at all.
+eframe = { version = "0.29", default-features = false, features = ["glow", "default_fonts"] }
+sysinfo = "0.32"
+serde_json = "1"
+
+[[bin]]
+name = "jarvis-native"
+path = "src/main.rs"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

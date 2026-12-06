@@ -1,0 +1,46 @@
+name: Build native app (Rust)
+
+# The native console in native/ has no webview and no Node: it is compiled by
+# cargo alone. Building it here means a Windows toolchain is never needed on
+# the user's machine.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "native/**"
+      - ".github/workflows/native-build.yml"
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: native
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          target: x86_64-pc-windows-msvc
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: native
+
+      - name: Typecheck (fast fail with file/line annotations)
+        run: cargo check --release --target x86_64-pc-windows-msvc
+
+      - name: Build native exe
+        run: cargo build --release --target x86_64-pc-windows-msvc
+
+      - name: Upload native exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: JARVIS-Native-Windows
+          path: native/target/x86_64-pc-windows-msvc/release/jarvis-native.exe
+          if-no-files-found: error
