@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use sysinfo::System;
 
-#[derive(Clone)]
+#[derive(Default)]
 pub struct Stats {
     pub cpu: f32,
     pub ram_used: u64,
@@ -15,21 +15,12 @@ pub struct Stats {
     pub uptime: u64,
     pub host: String,
     pub os: String,
-    pub online: bool,
 }
 
-impl Default for Stats {
-    fn default() -> Self {
-        Self {
-            cpu: 0.0,
-            ram_used: 0,
-            ram_total: 0,
-            cores: 0,
-            uptime: 0,
-            host: String::new(),
-            os: String::new(),
-            online: false,
-        }
+impl Stats {
+    /// True once real numbers have arrived (the default has no RAM total).
+    pub fn ready(&self) -> bool {
+        self.ram_total > 0
     }
 }
 
@@ -37,7 +28,7 @@ impl Default for Stats {
 pub fn spawn(tx: Sender<Stats>) {
     thread::spawn(move || {
         let mut system = System::new_all();
-        // First cpu sample is always 0 — take one now so the UI starts honest.
+        // The first cpu reading is always 0; take it now so the UI starts honest.
         system.refresh_cpu_usage();
         thread::sleep(Duration::from_millis(300));
 
@@ -51,12 +42,11 @@ pub fn spawn(tx: Sender<Stats>) {
                 ram_total: system.total_memory(),
                 cores: system.cpus().len(),
                 uptime: System::uptime(),
-                host: System::host_name().unwrap_or_else(|| "this machine".to_string()),
+                host: System::host_name().unwrap_or_default(),
                 os: System::long_os_version().unwrap_or_default(),
-                online: true,
             };
             if tx.send(stats).is_err() {
-                return; // the window is gone
+                return; // window closed
             }
             thread::sleep(Duration::from_millis(1000));
         }

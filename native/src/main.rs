@@ -5,7 +5,7 @@
 // build still exists in src/ while this one grows to cover it.
 //
 // Run it:  cargo run --release            (from this folder)
-// Point it at your brain:
+// Point it at your brain (defaults to Ollama):
 //   JARVIS_LLM_URL=http://127.0.0.1:11434/v1/chat/completions
 //   JARVIS_LLM_MODEL=llama3.2
 //
@@ -19,7 +19,7 @@ mod sys;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::Duration;
 
-use eframe::egui::{self, Color32, RichText, Stroke};
+use eframe::egui::{self, Color32, RichText, Sense, Stroke};
 
 const BG: Color32 = Color32::from_rgb(8, 14, 24);
 const PANEL: Color32 = Color32::from_rgb(11, 19, 32);
@@ -29,10 +29,14 @@ const DIM: Color32 = Color32::from_rgb(118, 156, 178);
 const TEXT: Color32 = Color32::from_rgb(206, 232, 244);
 const AMBER: Color32 = Color32::from_rgb(255, 178, 92);
 
+/// Transcript is capped so a long session can't grow without bound.
+const MAX_TURNS: usize = 200;
+const COMPOSER_HEIGHT: f32 = 210.0;
+
 struct Turn {
-    mine: bool,
+    from_user: bool,
     text: String,
-    failed: bool,
+    error: bool,
 }
 
 struct Jarvis {
@@ -44,8 +48,10 @@ struct Jarvis {
     reply_tx: Sender<Result<String, String>>,
     brain: brain::LlmConfig,
     busy: bool,
-    started: f64,
-    focus_input: bool,
+    /// egui time at first frame, so the animation starts at zero.
+    born: f64,
+    /// Grab keyboard focus on the next frame (startup).
+    want_focus: bool,
 }
 
 impl Jarvis {
@@ -59,9 +65,9 @@ impl Jarvis {
         Self {
             input: String::new(),
             turns: vec![Turn {
-                mine: false,
+                from_user: false,
                 text: "Console is native now. Ask me something.".to_string(),
-                failed: false,
+                error: false,
             }],
             stats: sys::Stats::default(),
             stats_rx,
@@ -69,79 +75,84 @@ impl Jarvis {
             reply_tx,
             brain: brain::LlmConfig::from_env(),
             busy: false,
-            started: cc.egui_ctx.input(|i| i.time),
-            focus_input: true,
+            born: cc.egui_ctx.input(|i| i.time),
+            want_focus: true,
         }
     }
 
-    fn send(&mut self, ctx: &egui::Context) {
+    fn push(&mut self, from_user: bool, text: String, error: bool) {
+        self.turns.push(Turn {
+            from_user,
+            text,
+            error,
+        });
+        if self.turns.len() > MAX_TURNS {
+            self.turns.drain(..self.turns.len() - MAX_TURNS);
+        }
+    }
+
+    /// Queue the typed line. The request runs on a worker thread and answers
+    /// through `reply_rx`, so the window never blocks on the model.
+    fn submit(&mut self, ctx: &egui::Context) {
         let text = self.input.trim().to_string();
-        if text.is_empty() || self.busy {
+        if text.is_empty() {
             return;
         }
         self.input.clear();
 
+        // Local command: works even while the brain is busy.
         if text == "/clear" {
             self.turns.clear();
             return;
         }
+        if self.busy {
+            return;
+        }
 
-        self.turns.push(Turn {
-            mine: true,
-            text: text.clone(),
-            failed: false,
-        });
+        self.push(true, text.clone(), false);
         self.busy = true;
 
-        let url = self.brain.url.clone();
-        let model = self.brain.model.clone();
+        let (url, model) = (self.brain.url.clone(), self.brain.model.clone());
         let tx = self.reply_tx.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let answer = brain::ask(&url, &model, &text);
             let _ = tx.send(answer);
-            // Wake the UI thread: the answer arrived on a worker.
-            ctx.request_repaint();
+            ctx.request_repaint(); // the answer arrived off-thread
         });
     }
 
-    fn pump(&mut self) {
-        let mut got = false;
+    fn poll(&mut self) {
         while let Ok(stats) = self.stats_rx.try_recv() {
             self.stats = stats;
-            got = true;
         }
         while let Ok(reply) = self.reply_rx.try_recv() {
             self.busy = false;
             match reply {
-                Ok(text) => self.turns.push(Turn {
-                    mine: false,
-                    text,
-                    failed: false,
-                }),
-                Err(error) => self.turns.push(Turn {
-                    mine: false,
-                    text: error,
-                    failed: true,
-                }),
+                Ok(text) => self.push(false, text, false),
+                Err(error) => self.push(false, error, true),
             }
-            got = true;
         }
-        let _ = got;
+    }
+
+    fn status(&self) -> (&'static str, Color32) {
+        if !self.stats.ready() {
+            ("STARTING", DIM)
+        } else if self.busy {
+            ("THINKING", AMBER)
+        } else {
+            ("READY", CYAN)
+        }
     }
 
     fn top_bar(&mut self, ctx: &egui::Context) {
+        let (state, color) = self.status();
         egui::TopBottomPanel::top("top")
             .exact_height(46.0)
             .frame(panel_frame(10.0))
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.label(
-                        RichText::new("J A R V I S")
-                            .size(14.0)
-                            .color(CYAN)
-                            .monospace(),
-                    );
+                    ui.label(RichText::new("J A R V I S").size(14.0).color(CYAN).monospace());
                     ui.add_space(10.0);
                     ui.label(
                         RichText::new("LOCAL CONSOLE · NATIVE")
@@ -150,59 +161,42 @@ impl Jarvis {
                             .monospace(),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        self.status_pill(ui);
-                        ui.add_space(12.0);
-                        let host = if self.stats.host.is_empty() {
-                            "…".to_string()
-                        } else {
-                            self.stats.host.clone()
-                        };
-                        ui.label(RichText::new(host).size(10.0).color(DIM).monospace());
+                        let (dot, _) =
+                            ui.allocate_exact_size(egui::vec2(9.0, 9.0), Sense::hover());
+                        ui.painter().circle_filled(dot.center(), 3.0, color);
+                        ui.label(RichText::new(state).size(9.0).color(color).monospace());
+                        ui.add_space(10.0);
+                        ui.label(
+                            RichText::new(self.brain.display())
+                                .size(10.0)
+                                .color(DIM)
+                                .monospace(),
+                        );
                         ui.label(RichText::new("·").size(10.0).color(LINE));
-                        ui.label(RichText::new(self.brain.display()).size(10.0).color(DIM).monospace());
+                        ui.label(
+                            RichText::new(&self.stats.host)
+                                .size(10.0)
+                                .color(DIM)
+                                .monospace(),
+                        );
                     });
                 });
             });
     }
 
-    fn status_pill(&mut self, ui: &mut egui::Ui) {
-        let (color, label) = if !self.stats.online {
-            (DIM, "STARTING")
-        } else if self.busy {
-            (AMBER, "THINKING")
-        } else {
-            (CYAN, "READY")
-        };
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(58.0, 16.0), egui::Sense::hover());
-        let painter = ui.painter();
-        painter.text(
-            rect.left_center(),
-            egui::Align2::LEFT_CENTER,
-            label,
-            egui::FontId::monospace(9.0),
-            color,
-        );
-        painter.circle_filled(
-            egui::pos2(rect.left() + 52.0, rect.center().y),
-            3.0,
-            color,
-        );
-    }
-
     fn readout(&mut self, ctx: &egui::Context) {
         egui::SidePanel::left("readout")
-            .exact_width(260.0)
+            .exact_width(250.0)
             .resizable(false)
             .frame(panel_frame(14.0))
             .show(ctx, |ui| {
-                ui.add_space(2.0);
                 section_label(ui, "MACHINE");
-                ui.add_space(6.0);
+                ui.add_space(4.0);
 
                 let cpu = self.stats.cpu.clamp(0.0, 100.0);
-                meter(ui, "CPU", &format!("{:.0}%", cpu), cpu / 100.0, CYAN);
+                meter(ui, "CPU", &format!("{cpu:.0}%"), cpu / 100.0);
 
-                let ram_frac = if self.stats.ram_total > 0 {
+                let ram = if self.stats.ram_total > 0 {
                     self.stats.ram_used as f32 / self.stats.ram_total as f32
                 } else {
                     0.0
@@ -215,34 +209,16 @@ impl Jarvis {
                         sys::gb(self.stats.ram_used),
                         sys::gb(self.stats.ram_total)
                     ),
-                    ram_frac,
-                    CYAN,
+                    ram,
                 );
 
-                let fibre = (self.stats.cores as f32 / 32.0).clamp(0.05, 1.0);
-                meter(ui, "CORES", &format!("{}", self.stats.cores), fibre, DIM);
-                meter(
-                    ui,
-                    "UPTIME",
-                    &sys::uptime_text(self.stats.uptime),
-                    (self.stats.uptime as f32 / 86_400.0).clamp(0.02, 1.0),
-                    DIM,
-                );
+                row(ui, "CORES", &self.stats.cores.to_string());
+                row(ui, "UPTIME", &sys::uptime_text(self.stats.uptime));
 
-                ui.add_space(14.0);
+                ui.add_space(12.0);
                 section_label(ui, "SYSTEM");
                 ui.add_space(4.0);
-                let os = if self.stats.os.is_empty() {
-                    "—".to_string()
-                } else {
-                    self.stats.os.clone()
-                };
-                ui.label(RichText::new(os).size(10.5).color(TEXT));
-                ui.label(
-                    RichText::new(format!("native window · {} fps", 60))
-                        .size(9.5)
-                        .color(DIM),
-                );
+                ui.label(RichText::new(&self.stats.os).size(10.5).color(TEXT));
 
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.label(
@@ -255,55 +231,61 @@ impl Jarvis {
             });
     }
 
+    /// Returns true when the user pressed ENTER with text to send.
     fn composer(&mut self, ctx: &egui::Context) -> bool {
         let mut submit = false;
         egui::TopBottomPanel::bottom("composer")
-            .exact_height(210.0)
+            .exact_height(COMPOSER_HEIGHT)
             .frame(panel_frame(14.0))
             .show(ctx, |ui| {
-                let height = ui.available_height() - 44.0;
+                let transcript_height = (ui.available_height() - 34.0).max(60.0);
                 egui::ScrollArea::vertical()
-                    .max_height(height.max(60.0))
+                    .max_height(transcript_height)
                     .auto_shrink([false, false])
                     .stick_to_bottom(true)
                     .show(ui, |ui| {
                         for turn in &self.turns {
-                            ui.add_space(2.0);
-                            let (who, color) = if turn.mine {
-                                ("YOU", DIM)
-                            } else if turn.failed {
-                                ("JARVIS · error", AMBER)
-                            } else {
-                                ("JARVIS", CYAN)
+                            let (who, color) = match (turn.from_user, turn.error) {
+                                (true, _) => ("YOU", DIM),
+                                (false, true) => ("JARVIS · error", AMBER),
+                                (false, false) => ("JARVIS", CYAN),
                             };
                             ui.label(RichText::new(who).size(9.0).color(color).monospace());
                             ui.label(RichText::new(&turn.text).size(13.0).color(TEXT));
-                            ui.add_space(4.0);
+                            ui.add_space(6.0);
                         }
                         if self.busy {
                             ui.label(RichText::new("…").size(13.0).color(DIM));
                         }
                     });
 
-                ui.add_space(6.0);
+                ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("▸").size(14.0).color(CYAN));
-                    let response = ui.add(
+                    let field = ui.add(
                         egui::TextEdit::singleline(&mut self.input)
                             .hint_text(if self.busy {
                                 "waiting on the brain…"
                             } else {
-                                "type, or press ENTER"
+                                "type, then ENTER"
                             })
                             .desired_width(f32::INFINITY)
                             .text_color(TEXT)
                             .font(egui::FontId::proportional(14.0)),
                     );
-                    if self.focus_input {
-                        response.request_focus();
-                        self.focus_input = false;
+
+                    if self.want_focus {
+                        field.request_focus();
+                        self.want_focus = false;
                     }
-                    if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+
+                    // The one place ENTER means "send": the text field owns the
+                    // key (focused now, or it just surrendered focus to it).
+                    // Re-focus straight away so the next line can be typed
+                    // without clicking the box again.
+                    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if enter && (field.has_focus() || field.lost_focus()) {
+                        field.request_focus();
                         submit = true;
                     }
                 });
@@ -314,72 +296,52 @@ impl Jarvis {
 
 impl eframe::App for Jarvis {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.pump();
+        self.poll();
 
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
-
-        if ctx.input(|i| i.key_pressed(egui::Key::Enter)) && !self.busy {
-            // The text field may not hold focus (e.g. after clicking the orb).
-            if self.input.trim().is_empty() {
-                self.focus_input = true;
-            } else {
-                self.send(ctx);
-            }
         }
 
         self.top_bar(ctx);
         self.readout(ctx);
         let submit = self.composer(ctx);
         if submit {
-            self.send(ctx);
+            self.submit(ctx);
         }
 
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(BG))
             .show(ctx, |ui| {
-                let (response, painter) =
-                    ui.allocate_painter(ui.available_size(), egui::Sense::hover());
-                let rect = response.rect;
+                let (canvas, painter) =
+                    ui.allocate_painter(ui.available_size(), Sense::hover());
+                let rect = canvas.rect;
                 let radius = (rect.width().min(rect.height()) * 0.34).max(90.0);
-                let time = ctx.input(|i| i.time) - self.started;
+                let time = ctx.input(|i| i.time) - self.born;
 
-                let accent = if self.busy { AMBER } else { CYAN };
-                let energy = if self.busy {
-                    0.55 + 0.45 * (time * 3.0).sin() as f32
-                } else {
-                    0.15 + 0.10 * (time * 0.9).sin() as f32
-                };
-                let label = if self.busy {
-                    "PROCESSING"
-                } else if self.stats.online {
-                    "STANDBY"
-                } else {
-                    "BOOTING"
-                };
                 orb::draw(
                     &painter,
                     rect.center(),
                     radius,
                     time,
                     &orb::OrbState {
-                        accent,
-                        energy,
-                        label: label.to_string(),
+                        accent: if self.busy { AMBER } else { CYAN },
+                        energy: if self.busy {
+                            0.55 + 0.45 * (time * 3.0).sin() as f32
+                        } else {
+                            0.15 + 0.10 * (time * 0.9).sin() as f32
+                        },
+                        label: if self.busy {
+                            "PROCESSING"
+                        } else if self.stats.ready() {
+                            "STANDBY"
+                        } else {
+                            "BOOTING"
+                        },
                     },
-                );
-
-                painter.text(
-                    egui::pos2(rect.center().x, rect.center().y + radius * 1.35),
-                    egui::Align2::CENTER_CENTER,
-                    "J.A.R.V.I.S",
-                    egui::FontId::monospace(11.0),
-                    DIM,
                 );
             });
 
-        // 60 fps while animating; egui repaints on input anyway.
+        // Animate; egui repaints on input anyway.
         ctx.request_repaint_after(Duration::from_millis(16));
     }
 }
@@ -405,33 +367,31 @@ fn panel_frame(margin: f32) -> egui::Frame {
 }
 
 fn section_label(ui: &mut egui::Ui, text: &str) {
-    ui.label(
-        RichText::new(text)
-            .size(9.0)
-            .color(DIM)
-            .monospace()
-            .strong(),
-    );
+    ui.label(RichText::new(text).size(9.0).color(DIM).monospace().strong());
 }
 
-fn meter(ui: &mut egui::Ui, label: &str, value: &str, fraction: f32, accent: Color32) {
+/// Label and value on one line, no bar.
+fn row(ui: &mut egui::Ui, label: &str, value: &str) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(label).size(9.5).color(DIM).monospace());
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.label(RichText::new(value).size(9.5).color(TEXT).monospace());
         });
     });
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), 5.0),
-        egui::Sense::hover(),
-    );
+}
+
+/// Label and value, then a thin cyan bar for the proportion.
+fn meter(ui: &mut egui::Ui, label: &str, value: &str, fraction: f32) {
+    row(ui, label, value);
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 5.0), Sense::hover());
     let painter = ui.painter();
     painter.rect_filled(rect, 2.5, Color32::from_rgb(17, 29, 43));
     let fraction = fraction.clamp(0.0, 1.0);
     if fraction > 0.0 {
         let mut filled = rect;
         filled.set_width((rect.width() * fraction).max(2.0));
-        painter.rect_filled(filled, 2.5, accent.gamma_multiply(0.9));
+        painter.rect_filled(filled, 2.5, CYAN.gamma_multiply(0.9));
     }
     ui.add_space(4.0);
 }
