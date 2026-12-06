@@ -14,20 +14,24 @@ pub struct Transcriber {
     jobs: Sender<Vec<f32>>,
     done: Receiver<Result<String, String>>,
     model: PathBuf,
+    /// `None` lets Whisper detect the language (needs a multilingual model).
+    language: Option<String>,
 }
 
 impl Transcriber {
     pub fn new() -> Self {
         let model = model_path();
+        let language = language_setting();
         let (jobs, job_rx) = channel::<Vec<f32>>();
         let (done_tx, done) = channel();
 
         let path = model.clone();
+        let speak = language.clone();
         thread::spawn(move || {
             let mut context: Option<WhisperContext> = None;
             while let Ok(samples) = job_rx.recv() {
                 let result = match ensure(&mut context, &path) {
-                    Ok(ctx) => run(ctx, &samples),
+                    Ok(ctx) => run(ctx, &samples, speak.as_deref()),
                     Err(error) => Err(error),
                 };
                 if done_tx.send(result).is_err() {
@@ -36,7 +40,17 @@ impl Transcriber {
             }
         });
 
-        Self { jobs, done, model }
+        Self {
+            jobs,
+            done,
+            model,
+            language,
+        }
+    }
+
+    /// "auto" (or a multilingual model) when nothing is forced.
+    pub fn language(&self) -> &str {
+        self.language.as_deref().unwrap_or("auto")
     }
 
     pub fn model(&self) -> &PathBuf {
@@ -74,6 +88,18 @@ pub fn model_path() -> PathBuf {
         .join("ggml-base.en.bin")
 }
 
+/// `JARVIS_WHISPER_LANG`: "en" by default. Set "auto" for detection, which
+/// only works with a multilingual model (ggml-base.bin, not base.en).
+fn language_setting() -> Option<String> {
+    let value = std::env::var("JARVIS_WHISPER_LANG").unwrap_or_else(|_| "en".to_string());
+    let value = value.trim().to_lowercase();
+    if value.is_empty() || value == "auto" {
+        None
+    } else {
+        Some(value)
+    }
+}
+
 fn ensure<'a>(
     slot: &'a mut Option<WhisperContext>,
     path: &PathBuf,
@@ -93,7 +119,11 @@ fn ensure<'a>(
     Ok(slot.as_mut().expect("just set"))
 }
 
-fn run(context: &mut WhisperContext, samples: &[f32]) -> Result<String, String> {
+fn run(
+    context: &mut WhisperContext,
+    samples: &[f32],
+    language: Option<&str>,
+) -> Result<String, String> {
     if samples.len() < crate::audio::MIN_SAMPLES {
         return Err("That was too short — hold Ctrl+Space while you speak.".to_string());
     }
@@ -103,7 +133,7 @@ fn run(context: &mut WhisperContext, samples: &[f32]) -> Result<String, String> 
         .map_err(|e| format!("Couldn't start the speech model: {e}"))?;
 
     let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
-    params.set_language(Some("en"));
+    params.set_language(language);
     params.set_print_special(false);
     params.set_print_progress(false);
     params.set_print_realtime(false);
