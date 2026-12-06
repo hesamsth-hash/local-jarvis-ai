@@ -5,16 +5,21 @@
 // build still exists in src/ while this one grows to cover it.
 //
 // Run it:  cargo run --release            (from this folder)
-// Point it at your brain (defaults to Ollama):
-//   JARVIS_LLM_URL=http://127.0.0.1:11434/v1/chat/completions
-//   JARVIS_LLM_MODEL=llama3.2
+// Talk:    hold Ctrl+Space, speak, let go
+// Brain:   JARVIS_LLM_URL / JARVIS_LLM_MODEL (defaults to Ollama)
+// Hearing: JARVIS_WHISPER_MODEL (defaults to %USERPROFILE%\.jarvis\models\
+//          ggml-base.en.bin)
 //
-// This file owns the app state and layout; orb.rs paints the reactor,
-// sys.rs samples the machine, brain.rs talks to the local model.
+// main.rs owns the state and layout; orb.rs paints the reactor, sys.rs samples
+// the machine, brain.rs talks to the model, audio.rs captures the mic, stt.rs
+// turns speech into text and tts.rs speaks the answers.
 
+mod audio;
 mod brain;
 mod orb;
+mod stt;
 mod sys;
+mod tts;
 
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::Duration;
@@ -47,6 +52,14 @@ struct Jarvis {
     reply_rx: Receiver<Result<String, String>>,
     reply_tx: Sender<Result<String, String>>,
     brain: brain::LlmConfig,
+    mic: Option<audio::Mic>,
+    mic_error: Option<String>,
+    mic_reported: bool,
+    stt: stt::Transcriber,
+    speaker: tts::Speaker,
+    speech_on: bool,
+    listening: bool,
+    transcribing: bool,
     busy: bool,
     /// egui time at first frame, so the animation starts at zero.
     born: f64,
@@ -62,11 +75,18 @@ impl Jarvis {
         sys::spawn(stats_tx);
         let (reply_tx, reply_rx) = channel();
 
+        // A missing or busy microphone is not fatal: typing still works, and
+        // the reason is shown rather than swallowed.
+        let (mic, mic_error) = match audio::Mic::open() {
+            Ok(mic) => (Some(mic), None),
+            Err(error) => (None, Some(error)),
+        };
+
         Self {
             input: String::new(),
             turns: vec![Turn {
                 from_user: false,
-                text: "Console is native now. Ask me something.".to_string(),
+                text: "Console is native now. Type, or hold Ctrl+Space and speak.".to_string(),
                 error: false,
             }],
             stats: sys::Stats::default(),
@@ -74,6 +94,14 @@ impl Jarvis {
             reply_rx,
             reply_tx,
             brain: brain::LlmConfig::from_env(),
+            mic,
+            mic_error,
+            mic_reported: false,
+            stt: stt::Transcriber::new(),
+            speaker: tts::Speaker::new(),
+            speech_on: true,
+            listening: false,
+            transcribing: false,
             busy: false,
             born: cc.egui_ctx.input(|i| i.time),
             want_focus: true,
@@ -91,24 +119,9 @@ impl Jarvis {
         }
     }
 
-    /// Queue the typed line. The request runs on a worker thread and answers
-    /// through `reply_rx`, so the window never blocks on the model.
-    fn submit(&mut self, ctx: &egui::Context) {
-        let text = self.input.trim().to_string();
-        if text.is_empty() {
-            return;
-        }
-        self.input.clear();
-
-        // Local command: works even while the brain is busy.
-        if text == "/clear" {
-            self.turns.clear();
-            return;
-        }
-        if self.busy {
-            return;
-        }
-
+    /// Send a line to the brain. Runs on a worker thread; the answer arrives
+    /// through `reply_rx` and is spoken if speech is on.
+    fn ask(&mut self, ctx: &egui::Context, text: String) {
         self.push(true, text.clone(), false);
         self.busy = true;
 
@@ -118,26 +131,110 @@ impl Jarvis {
         std::thread::spawn(move || {
             let answer = brain::ask(&url, &model, &text);
             let _ = tx.send(answer);
-            ctx.request_repaint(); // the answer arrived off-thread
+            ctx.request_repaint();
         });
     }
 
-    fn poll(&mut self) {
+    fn submit(&mut self, ctx: &egui::Context) {
+        let text = self.input.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        self.input.clear();
+
+        if text == "/clear" {
+            self.turns.clear();
+            return;
+        }
+        if self.busy {
+            return;
+        }
+        self.ask(ctx, text);
+    }
+
+    fn poll(&mut self, ctx: &egui::Context) {
         while let Ok(stats) = self.stats_rx.try_recv() {
             self.stats = stats;
         }
         while let Ok(reply) = self.reply_rx.try_recv() {
             self.busy = false;
             match reply {
-                Ok(text) => self.push(false, text, false),
+                Ok(text) => {
+                    if self.speech_on {
+                        self.speaker.say(&text);
+                    }
+                    self.push(false, text, false);
+                }
+                Err(error) => self.push(false, error, true),
+            }
+        }
+        while let Some(result) = self.stt.poll() {
+            self.transcribing = false;
+            match result {
+                Ok(heard) => {
+                    if self.busy {
+                        self.push(false, format!("(still thinking, so I ignored: {heard})"), true);
+                    } else {
+                        self.ask(ctx, heard);
+                    }
+                }
                 Err(error) => self.push(false, error, true),
             }
         }
     }
 
+    /// Push-to-talk: hold Ctrl+Space. Ctrl keeps the space out of the input box.
+    fn voice_keys(&mut self, ctx: &egui::Context) {
+        let holding = ctx.input(|i| i.modifiers.ctrl && i.key_down(egui::Key::Space));
+
+        if holding && !self.listening && !self.busy && !self.transcribing {
+            if self.mic.is_some() {
+                if let Some(mic) = &self.mic {
+                    mic.begin();
+                }
+                self.listening = true;
+            } else if !self.mic_reported {
+                self.mic_reported = true;
+                let why = self
+                    .mic_error
+                    .clone()
+                    .unwrap_or_else(|| "The microphone isn't ready.".to_string());
+                self.push(false, why, true);
+            }
+        }
+
+        if !holding && self.listening {
+            self.listening = false;
+            // Collect first, then decide: the mic borrow must end before the
+            // transcript can be touched.
+            let samples = self.mic.as_ref().map(|mic| mic.finish());
+            if let Some(samples) = samples {
+                if samples.len() < audio::MIN_SAMPLES {
+                    self.push(
+                        false,
+                        "That was too short — hold Ctrl+Space while you speak.".to_string(),
+                        true,
+                    );
+                } else if self.stt.submit(samples) {
+                    self.transcribing = true;
+                } else {
+                    self.push(false, "The speech worker stopped.".to_string(), true);
+                }
+            }
+        }
+    }
+
+    fn mic_level(&self) -> f32 {
+        self.mic.as_ref().map(|mic| mic.level()).unwrap_or(0.0)
+    }
+
     fn status(&self) -> (&'static str, Color32) {
         if !self.stats.ready() {
             ("STARTING", DIM)
+        } else if self.listening {
+            ("LISTENING", CYAN)
+        } else if self.transcribing {
+            ("HEARING", AMBER)
         } else if self.busy {
             ("THINKING", AMBER)
         } else {
@@ -185,6 +282,25 @@ impl Jarvis {
     }
 
     fn readout(&mut self, ctx: &egui::Context) {
+        let level = self.mic_level();
+        let mic_text = if self.mic.is_some() {
+            format!("{:.0}%", level * 100.0)
+        } else {
+            "unavailable".to_string()
+        };
+        let model_name = self
+            .stt
+            .model()
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("model")
+            .to_string();
+        let hearing = if !self.stt.model_installed() {
+            "model missing".to_string()
+        } else {
+            model_name
+        };
+
         egui::SidePanel::left("readout")
             .exact_width(250.0)
             .resizable(false)
@@ -216,13 +332,40 @@ impl Jarvis {
                 row(ui, "UPTIME", &sys::uptime_text(self.stats.uptime));
 
                 ui.add_space(12.0);
+                section_label(ui, "VOICE");
+                ui.add_space(4.0);
+                meter(ui, "MIC", &mic_text, if self.listening { level } else { 0.0 });
+                row(ui, "HEAR", &hearing);
+                row(
+                    ui,
+                    "SPEAK",
+                    if !self.speaker.available() {
+                        "not supported here"
+                    } else if self.speech_on {
+                        "on"
+                    } else {
+                        "muted"
+                    },
+                );
+                if self.speaker.available() {
+                    let label = if self.speech_on {
+                        "Mute spoken replies"
+                    } else {
+                        "Unmute spoken replies"
+                    };
+                    if ui.button(label).clicked() {
+                        self.speech_on = !self.speech_on;
+                    }
+                }
+
+                ui.add_space(12.0);
                 section_label(ui, "SYSTEM");
                 ui.add_space(4.0);
                 ui.label(RichText::new(&self.stats.os).size(10.5).color(TEXT));
 
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.label(
-                        RichText::new("ENTER sends · ESC quits · /clear wipes")
+                        RichText::new("Ctrl+Space talk · ENTER send · ESC quits")
                             .size(9.0)
                             .color(DIM)
                             .monospace(),
@@ -254,7 +397,7 @@ impl Jarvis {
                             ui.label(RichText::new(&turn.text).size(13.0).color(TEXT));
                             ui.add_space(6.0);
                         }
-                        if self.busy {
+                        if self.busy || self.transcribing {
                             ui.label(RichText::new("…").size(13.0).color(DIM));
                         }
                     });
@@ -264,7 +407,11 @@ impl Jarvis {
                     ui.label(RichText::new("▸").size(14.0).color(CYAN));
                     let field = ui.add(
                         egui::TextEdit::singleline(&mut self.input)
-                            .hint_text(if self.busy {
+                            .hint_text(if self.listening {
+                                "listening — let go of Ctrl+Space"
+                            } else if self.transcribing {
+                                "turning your voice into text…"
+                            } else if self.busy {
                                 "waiting on the brain…"
                             } else {
                                 "type, then ENTER"
@@ -280,8 +427,7 @@ impl Jarvis {
                     }
 
                     // The one place ENTER means "send": the text field owns the
-                    // key (focused now, or it just surrendered focus to it).
-                    // Re-focus straight away so the next line can be typed
+                    // key. Re-focus straight away so the next line can be typed
                     // without clicking the box again.
                     let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
                     if enter && (field.has_focus() || field.lost_focus()) {
@@ -296,7 +442,8 @@ impl Jarvis {
 
 impl eframe::App for Jarvis {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.poll();
+        self.poll(ctx);
+        self.voice_keys(ctx);
 
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -317,6 +464,32 @@ impl eframe::App for Jarvis {
                 let rect = canvas.rect;
                 let radius = (rect.width().min(rect.height()) * 0.34).max(90.0);
                 let time = ctx.input(|i| i.time) - self.born;
+                let level = self.mic_level();
+
+                // Listening stays cyan; thinking goes amber.
+                let accent = if self.busy || self.transcribing {
+                    AMBER
+                } else {
+                    CYAN
+                };
+                let energy = if self.listening {
+                    (level * 1.4).clamp(0.25, 1.0)
+                } else if self.busy || self.transcribing {
+                    0.55 + 0.45 * (time * 3.0).sin() as f32
+                } else {
+                    0.15 + 0.10 * (time * 0.9).sin() as f32
+                };
+                let label = if self.listening {
+                    "LISTENING"
+                } else if self.transcribing {
+                    "HEARING"
+                } else if self.busy {
+                    "PROCESSING"
+                } else if self.stats.ready() {
+                    "STANDBY"
+                } else {
+                    "BOOTING"
+                };
 
                 orb::draw(
                     &painter,
@@ -324,19 +497,9 @@ impl eframe::App for Jarvis {
                     radius,
                     time,
                     &orb::OrbState {
-                        accent: if self.busy { AMBER } else { CYAN },
-                        energy: if self.busy {
-                            0.55 + 0.45 * (time * 3.0).sin() as f32
-                        } else {
-                            0.15 + 0.10 * (time * 0.9).sin() as f32
-                        },
-                        label: if self.busy {
-                            "PROCESSING"
-                        } else if self.stats.ready() {
-                            "STANDBY"
-                        } else {
-                            "BOOTING"
-                        },
+                        accent,
+                        energy,
+                        label,
                     },
                 );
             });

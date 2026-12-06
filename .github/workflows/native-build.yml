@@ -17,6 +17,11 @@ jobs:
     defaults:
       run:
         working-directory: native
+    env:
+      # whisper-rs otherwise runs bindgen, which needs libclang/LLVM on PATH.
+      # The crate ships the generated bindings; use those. CMake + MSVC are
+      # still needed to build whisper.cpp itself (both are on this runner).
+      WHISPER_DONT_GENERATE_BINDINGS: "1"
     permissions:
       contents: read
     steps:
