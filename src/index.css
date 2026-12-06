@@ -291,6 +291,23 @@ samp {
     linear-gradient(to right, oklch(0.83 0.1 205 / 0.05) 1px, transparent 1px),
     linear-gradient(to bottom, oklch(0.83 0.1 205 / 0.05) 1px, transparent 1px);
 }
+/* The grid drifts one cell at a time so the console reads as a live window
+   instead of a printed page. background-position keeps it to a single cheap
+   repaint per frame; low-power devices keep the static grid. */
+@keyframes grid-drift {
+  from {
+    background-position: 0 0;
+  }
+  to {
+    background-position: 44px 44px;
+  }
+}
+.bg-grid {
+  animation: grid-drift 5.6s linear infinite;
+}
+.perf-lite .bg-grid {
+  animation: none;
+}
 
 /* Fine radar sweep — static (non-animated) so it never costs a frame.
    mix-blend-mode was removed: it forced an expensive full-screen blend. */
@@ -610,6 +627,7 @@ samp {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .bg-grid,
   .orb-pulse,
   .orb-ring-slow,
   .orb-ring-reverse,

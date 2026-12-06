@@ -22,6 +22,13 @@ import { startWakeWord, wakeWordSupported, type WakeHandle } from "@/lib/jarvis/
 import { runBrain, type BrainResult } from "@/lib/jarvis/brain";
 import { ttsEngine } from "@/lib/jarvis/kokoro-tts";
 import {
+  loadSystemVoices,
+  speakSystem,
+  stopSystemSpeech,
+  systemSpeechAvailable,
+  type SystemVoice,
+} from "@/lib/jarvis/system-tts";
+import {
   findHeadphones,
   listAudioInputs,
   loadAudioPrefs,
@@ -88,6 +95,9 @@ interface VoicePrefs {
   voice?: string;
   speed?: number;
   autoSpeak?: boolean;
+  /** "system" = the machine's own voice (fast), "kokoro" = neural voice. */
+  ttsEngine?: "kokoro" | "system";
+  systemVoice?: string | null;
   /** When true, risky tool calls ask first. Default false = act directly. */
   askBeforeRisky?: boolean;
 }
@@ -127,6 +137,17 @@ export function useJarvis() {
     error: null,
   });
   const [voice, setVoice] = useState(() => loadVoicePrefs().voice ?? "bm_george");
+  // Fast by default: the OS voice answers in about half a second and needs no
+  // model download. Kokoro stays one tap away for the nicer read.
+  const [ttsKind, setTtsKind] = useState<"kokoro" | "system">(
+    () =>
+      loadVoicePrefs().ttsEngine ??
+      (systemSpeechAvailable() ? "system" : "kokoro"),
+  );
+  const [systemVoice, setSystemVoice] = useState<string | null>(
+    () => loadVoicePrefs().systemVoice ?? null,
+  );
+  const [systemVoices, setSystemVoices] = useState<SystemVoice[]>([]);
   const [speed, setSpeed] = useState(() => loadVoicePrefs().speed ?? 1);
   const [autoSpeak, setAutoSpeak] = useState(
     () => loadVoicePrefs().autoSpeak ?? true,
@@ -333,12 +354,38 @@ export function useJarvis() {
   // persist voice prefs (voice pick + speed + auto-speak survive restarts)
   useEffect(() => {
     try {
-      const prefs: VoicePrefs = { voice, speed, autoSpeak, askBeforeRisky };
+      const prefs: VoicePrefs = {
+        voice,
+        speed,
+        autoSpeak,
+        askBeforeRisky,
+        ttsEngine: ttsKind,
+        systemVoice,
+      };
       localStorage.setItem(VOICE_KEY, JSON.stringify(prefs));
     } catch {
       // ignore
     }
-  }, [voice, speed, autoSpeak, askBeforeRisky]);
+  }, [voice, speed, autoSpeak, askBeforeRisky, ttsKind, systemVoice]);
+
+  // Installed machine voices arrive asynchronously (and again when a language
+  // pack is added), so keep the picker's list fresh.
+  useEffect(() => {
+    if (!systemSpeechAvailable()) return;
+    let alive = true;
+    const load = () => {
+      void loadSystemVoices().then((voices) => {
+        if (alive) setSystemVoices(voices);
+      });
+    };
+    load();
+    const synth = window.speechSynthesis;
+    synth.addEventListener?.("voiceschanged", load);
+    return () => {
+      alive = false;
+      synth.removeEventListener?.("voiceschanged", load);
+    };
+  }, []);
 
   // ---------- session continuity: welcome-back + briefing ----------
   const bootGapRef = useRef<number | null | undefined>(undefined);
@@ -649,12 +696,29 @@ export function useJarvis() {
   // ---------- speech ----------
   const speak = useCallback(
     async (text: string) => {
-      if (
-        !ttsEngine.ready ||
-        disabledRef.current.includes("kokoro-tts")
-      ) {
+      const kokoroUsable =
+        ttsEngine.ready && !disabledRef.current.includes("kokoro-tts");
+      // "Fast" (or a Kokoro that isn't loaded) speaks with the machine's own
+      // voice: first word in roughly half a second, nothing to download.
+      const useSystem =
+        (ttsKind === "system" || !kokoroUsable) && systemSpeechAvailable();
+      if (useSystem) {
+        speakHandleRef.current?.stop();
+        const handle = await speakSystem(text, {
+          voiceId: systemVoice,
+          rate: speed,
+          volume: voiceVolumeRef.current,
+          onStateChange: (speaking) =>
+            setVoiceState((s) =>
+              speaking ? "speaking" : s === "speaking" ? "offline" : s,
+            ),
+        });
+        speakHandleRef.current = handle;
+        return;
+      }
+      if (!kokoroUsable) {
         // explain the silence once — "Download engines" is the usual fix
-        if (!ttsReadyHintRef.current && !ttsEngine.ready) {
+        if (!ttsReadyHintRef.current) {
           ttsReadyHintRef.current = true;
           pushMessage({
             id: `tts-hint-${Date.now()}`,
@@ -688,12 +752,14 @@ export function useJarvis() {
         });
       }
     },
-    [voice, speed, pushMessage],
+    [voice, speed, pushMessage, ttsKind, systemVoice],
   );
 
   const stopSpeaking = useCallback(() => {
     speakHandleRef.current?.stop();
+    speakHandleRef.current = null;
     ttsEngine.stop();
+    stopSystemSpeech();
   }, []);
 
   // ---------- confirmation gate (dangerous actions) ----------
@@ -1357,6 +1423,7 @@ export function useJarvis() {
     messages, input, setInput, submit, busy, voiceState,
     engines, loadEngines,
     voice, setVoice, speed, setSpeed, autoSpeak, setAutoSpeak,
+    ttsKind, setTtsKind, systemVoice, setSystemVoice, systemVoices,
     askBeforeRisky, setAskBeforeRisky,
     autoApprovedLog, autoApprovedCount: autoApprovedLog.length, undoAutoApproved,
     // audio devices

@@ -29,6 +29,7 @@ import {
 } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
 import { VOICES } from "@/lib/jarvis/kokoro-tts";
+import type { SystemVoice } from "@/lib/jarvis/system-tts";
 import type { AuditEntry } from "@/lib/jarvis/audit";
 import type { EngineLoadState } from "@/lib/jarvis/types";
 import { cn } from "@/lib/utils";
@@ -38,7 +39,13 @@ interface VoiceControlsProps {
   voice: string;
   speed: number;
   autoSpeak: boolean;
+  /** "system" = the machine's fast built-in voice, "kokoro" = the neural one. */
+  ttsKind: "kokoro" | "system";
+  systemVoice: string | null;
+  systemVoices: SystemVoice[];
   onVoiceChange: (v: string) => void;
+  onTtsKindChange: (v: "kokoro" | "system") => void;
+  onSystemVoiceChange: (v: string | null) => void;
   onSpeedChange: (v: number) => void;
   onAutoSpeakChange: (v: boolean) => void;
   /** when false (default) risky actions run without a confirmation dialog */
@@ -113,7 +120,12 @@ export function VoiceControls({
   voice,
   speed,
   autoSpeak,
+  ttsKind,
+  systemVoice,
+  systemVoices,
   onVoiceChange,
+  onTtsKindChange,
+  onSystemVoiceChange,
   onSpeedChange,
   onAutoSpeakChange,
   askBeforeRisky,
@@ -255,18 +267,69 @@ export function VoiceControls({
           <Volume2 className="size-3.5" />
           Voice
         </p>
-        <Select value={voice} onValueChange={onVoiceChange}>
-          <SelectTrigger className="w-full text-xs">
-            <SelectValue placeholder="Kokoro voice" />
-          </SelectTrigger>
-          <SelectContent>
-            {VOICES.map((v) => (
-              <SelectItem key={v.id} value={v.id} className="text-xs">
-                {v.label}
+        {/* Two engines: the machine's own voice answers immediately, Kokoro
+            sounds better but waits on its model. */}
+        <div className="grid grid-cols-2 gap-1 rounded-lg bg-muted/50 p-1">
+          {(
+            [
+              { id: "system", label: "Fast · system" },
+              { id: "kokoro", label: "Quality · Kokoro" },
+            ] as const
+          ).map((option) => (
+            <button
+              key={option.id}
+              type="button"
+              aria-pressed={ttsKind === option.id}
+              onClick={() => onTtsKindChange(option.id)}
+              className={cn(
+                "rounded-md px-2 py-1.5 font-mono text-[10px] uppercase tracking-wider transition-colors",
+                ttsKind === option.id
+                  ? "bg-primary/15 text-primary ring-1 ring-primary/40"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+        <p className="text-[10px] leading-snug text-muted-foreground">
+          {ttsKind === "system"
+            ? "Built into this machine — first word in about half a second, nothing to download."
+            : "Neural voice, ~40 MB model. Slower to start, nicer to listen to."}
+        </p>
+        {ttsKind === "system" ? (
+          <Select
+            value={systemVoice ?? "__auto__"}
+            onValueChange={(v) => onSystemVoiceChange(v === "__auto__" ? null : v)}
+          >
+            <SelectTrigger className="w-full text-xs">
+              <SelectValue placeholder="System voice" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="__auto__" className="text-xs">
+                Auto · best installed voice
               </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+              {systemVoices.map((v) => (
+                <SelectItem key={v.id} value={v.id} className="text-xs">
+                  {v.label} · {v.lang}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        ) : (
+          <Select value={voice} onValueChange={onVoiceChange}>
+            <SelectTrigger className="w-full text-xs">
+              <SelectValue placeholder="Kokoro voice" />
+            </SelectTrigger>
+            <SelectContent>
+              {VOICES.map((v) => (
+                <SelectItem key={v.id} value={v.id} className="text-xs">
+                  {v.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
         <div className="flex items-center gap-3">
           <span className="w-14 shrink-0 font-mono text-[10px] text-muted-foreground">
             speed {speed.toFixed(2)}×

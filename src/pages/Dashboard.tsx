@@ -411,6 +411,11 @@ export default function Dashboard() {
                 speed={jarvis.speed}
                 autoSpeak={jarvis.autoSpeak}
                 onVoiceChange={jarvis.setVoice}
+                ttsKind={jarvis.ttsKind}
+                onTtsKindChange={jarvis.setTtsKind}
+                systemVoice={jarvis.systemVoice}
+                systemVoices={jarvis.systemVoices}
+                onSystemVoiceChange={jarvis.setSystemVoice}
                 onSpeedChange={jarvis.setSpeed}
                 onAutoSpeakChange={jarvis.setAutoSpeak}
                 askBeforeRisky={jarvis.askBeforeRisky}
