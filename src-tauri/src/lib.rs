@@ -899,6 +899,119 @@ fn execute_command(command: String, args: Option<Vec<String>>) -> OkMsg {
     }
 }
 
+// ---------------- Shell with output (all platforms) ----------------
+// `execute_command` launches and forgets. Tools that must read a result back
+// (disk browsing, drive/GPU counters, package managers) need the output.
+
+#[derive(Serialize)]
+pub struct CaptureResult {
+    ok: bool,
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+#[tauri::command]
+fn run_capture(script: String, timeout_ms: Option<u64>) -> CaptureResult {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = Command::new("cmd");
+        c.args(["/C", &script]);
+        c
+    };
+    #[cfg(not(target_os = "windows"))]
+    let mut cmd = {
+        let mut c = Command::new("sh");
+        c.args(["-c", &script]);
+        c
+    };
+
+    let spawned = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+
+    let mut child = match spawned {
+        Ok(c) => c,
+        Err(e) => {
+            return CaptureResult {
+                ok: false,
+                code: -1,
+                stdout: String::new(),
+                stderr: format!("couldn't start the shell: {e}"),
+            }
+        }
+    };
+
+    // Read both pipes on their own threads so a chatty program can't fill a
+    // pipe buffer and deadlock while we wait for it to exit.
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let out_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut p) = stdout_pipe {
+            let _ = p.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut p) = stderr_pipe {
+            let _ = p.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let limit = Duration::from_millis(timeout_ms.unwrap_or(15_000));
+    let start = Instant::now();
+    let mut status: Option<std::process::ExitStatus> = None;
+    loop {
+        match child.try_wait() {
+            Ok(Some(s)) => {
+                status = Some(s);
+                break;
+            }
+            Ok(None) => {
+                if start.elapsed() > limit {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(e) => {
+                return CaptureResult {
+                    ok: false,
+                    code: -1,
+                    stdout: String::new(),
+                    stderr: format!("wait failed: {e}"),
+                }
+            }
+        }
+    }
+
+    let out = out_reader.join().unwrap_or_default();
+    let err = err_reader.join().unwrap_or_default();
+    let timed_out = status.is_none();
+    let code = status.map(|s| s.code().unwrap_or(-1)).unwrap_or(-1);
+
+    CaptureResult {
+        ok: !timed_out && code == 0,
+        code,
+        stdout: String::from_utf8_lossy(&out).to_string(),
+        stderr: if timed_out {
+            format!("timed out after {} ms", limit.as_millis())
+        } else {
+            String::from_utf8_lossy(&err).to_string()
+        },
+    }
+}
+
 // ---------------- Notifications (all platforms) ----------------
 
 #[tauri::command]
@@ -956,6 +1069,7 @@ pub fn run() {
             launch_app,
             open_url,
             execute_command,
+            run_capture,
             screen_metrics,
             notify,
             desktop_status

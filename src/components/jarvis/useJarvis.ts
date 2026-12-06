@@ -18,6 +18,7 @@ import {
   type RootPermission,
 } from "@/lib/jarvis/fs-tools";
 import { androidFs, androidFsSupported } from "@/lib/jarvis/android-fs";
+import { desktopFs, desktopFsSupported } from "@/lib/jarvis/desktop-fs";
 import { startWakeWord, wakeWordSupported, type WakeHandle } from "@/lib/jarvis/wake-word";
 import { runBrain, type BrainResult } from "@/lib/jarvis/brain";
 import { ttsEngine } from "@/lib/jarvis/kokoro-tts";
@@ -634,6 +635,16 @@ export function useJarvis() {
         setConnected(true);
         setSavedPermission("granted");
         setRootLabel("Device storage (root)");
+        await refreshFs("");
+        return;
+      }
+      // Native desktop: browse the whole disk directly. WebView2 has no folder
+      // picker, so this is what makes files usable in the packaged app at all.
+      if (desktopFsSupported()) {
+        setBackend(desktopFs);
+        setConnected(true);
+        setSavedPermission("granted");
+        setRootLabel(desktopFs.name());
         await refreshFs("");
         return;
       }

@@ -319,6 +319,37 @@ export async function desktopTypeText(text: string): Promise<string | null> {
   return pyCall<string>("type_text", text);
 }
 
+// ---------------- shell with output ----------------
+
+/** Result of a shell line: `execute_command` launches, this one also reads. */
+export interface CaptureOutput {
+  ok: boolean;
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
+/**
+ * Run a shell line and keep its output. Needed for anything that has to read
+ * a result back (disk browsing, drive/GPU queries, package managers) — the
+ * launch-only command can't report what happened.
+ */
+export async function desktopCapture(
+  script: string,
+  timeoutMs = 15000,
+): Promise<CaptureOutput | null> {
+  const t = tauri();
+  if (!t) return null;
+  try {
+    return (await t.invoke("run_capture", {
+      script,
+      timeoutMs,
+    })) as CaptureOutput;
+  } catch {
+    return null;
+  }
+}
+
 // ---------------- capture ----------------
 
 export interface DesktopScreenshot {

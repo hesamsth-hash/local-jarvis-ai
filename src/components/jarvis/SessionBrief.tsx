@@ -118,23 +118,60 @@ export function SessionBrief({
                   <span className="font-mono text-[10px] text-muted-foreground">16kHz</span>
                 </div>
                 <div
-                  className="mt-4 flex h-8 items-center justify-between gap-1"
+                  className="relative mt-4 flex h-9 items-center justify-between gap-1 overflow-hidden"
                   aria-label="Audio activity waveform"
                 >
                   {SIGNAL_BARS.map((height, index) => (
-                    <span
+                    <motion.span
                       key={index}
                       className={cn(
-                        "wave-bar block w-[4px] shrink-0 rounded-full bg-primary/70",
-                        !signalActive && "opacity-35",
+                        "block w-[4px] shrink-0 rounded-full",
+                        signalActive
+                          ? "bg-primary shadow-[0_0_10px_-2px_var(--primary)]"
+                          : "bg-primary/45",
                       )}
-                      style={{
-                        height: `${Math.max(18, height * 100)}%`,
-                        animationDelay: `${index * 0.08}s`,
-                        animationPlayState: signalActive ? "running" : "paused",
+                      style={{ height: `${Math.max(18, height * 100)}%` }}
+                      animate={
+                        signalActive
+                          ? { scaleY: [0.4, 1, 0.55, 0.9, 0.35], opacity: 1 }
+                          : { scaleY: [0.55, 0.82, 0.55], opacity: 0.5 }
+                      }
+                      transition={{
+                        duration: signalActive
+                          ? 0.85 + (index % 5) * 0.13
+                          : 2.6 + (index % 4) * 0.35,
+                        repeat: Infinity,
+                        ease: "easeInOut",
+                        delay: index * 0.06,
                       }}
                     />
                   ))}
+                  {/* sweep — only while there is audio to look at */}
+                  {signalActive && (
+                    <motion.span
+                      aria-hidden
+                      className="pointer-events-none absolute inset-y-0 w-10 bg-gradient-to-r from-transparent via-primary/35 to-transparent"
+                      initial={{ x: "-25%" }}
+                      animate={{ x: "330%" }}
+                      transition={{ duration: 1.5, repeat: Infinity, ease: "linear" }}
+                    />
+                  )}
+                </div>
+                <div className="mt-2 flex items-center justify-between font-mono text-[9px] uppercase tracking-wider text-muted-foreground">
+                  <span className="flex items-center gap-1.5">
+                    <motion.span
+                      className={cn(
+                        "size-1.5 rounded-full",
+                        signalActive ? "bg-primary" : "bg-muted-foreground/40",
+                      )}
+                      animate={signalActive ? { opacity: [1, 0.25, 1] } : { opacity: 0.5 }}
+                      transition={{ duration: 1, repeat: Infinity, ease: "easeInOut" }}
+                    />
+                    {signalActive ? "signal live" : "signal idle"}
+                  </span>
+                  <span>
+                    {signalActive ? (voiceState === "listening" ? "capturing" : "outputting") : "armed"}
+                  </span>
                 </div>
               </div>
 
@@ -173,11 +210,15 @@ function StatusTile({
   value: string;
 }) {
   return (
-    <div className="rounded-sm border border-border/70 bg-muted/25 px-2.5 py-2">
+    <motion.div
+      whileHover={{ y: -2, borderColor: "var(--primary)" }}
+      transition={{ type: "spring", stiffness: 420, damping: 26 }}
+      className="rounded-sm border border-border/70 bg-muted/25 px-2.5 py-2"
+    >
       <Icon className="size-3.5 text-primary/80" />
       <p className="mt-1 font-mono text-[9px] uppercase tracking-wider text-muted-foreground">{label}</p>
       <p className="truncate text-[11px] font-medium">{value}</p>
-    </div>
+    </motion.div>
   );
 }
 
