@@ -298,7 +298,7 @@ impl Jarvis {
         let hearing = if !self.stt.model_installed() {
             "model missing".to_string()
         } else {
-            model_name
+            format!("{model_name} · {}", self.stt.language())
         };
 
         egui::SidePanel::left("readout")
