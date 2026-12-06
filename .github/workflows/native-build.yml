@@ -32,8 +32,20 @@ jobs:
         with:
           workspaces: native
 
+      # Short format gives `file:line:col: error[E0308]: …`, which is turned into
+      # check annotations so the real message is readable from the run page.
       - name: Typecheck (fast fail with file/line annotations)
-        run: cargo check --release --target x86_64-pc-windows-msvc
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo check --release --target x86_64-pc-windows-msvc --message-format=short 2>&1 | tee check.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            while IFS= read -r line; do
+              echo "::error title=Rust::$line"
+            done < <(grep -E ': (error|warning: unused)' check.log | head -60)
+          fi
+          exit $status
 
       - name: Build native exe
         run: cargo build --release --target x86_64-pc-windows-msvc
