@@ -18,10 +18,11 @@ jobs:
       run:
         working-directory: native
     env:
-      # whisper-rs otherwise runs bindgen, which needs libclang/LLVM on PATH.
-      # The crate ships the generated bindings; use those. CMake + MSVC are
-      # still needed to build whisper.cpp itself (both are on this runner).
-      WHISPER_DONT_GENERATE_BINDINGS: "1"
+      # whisper-rs builds whisper.cpp with CMake and generates its bindings
+      # with bindgen. The crate's pre-generated bindings overflow their own
+      # size asserts on this target, so bindgen has to run — that needs
+      # libclang, which the step below locates.
+      CARGO_NET_RETRY: "5"
     permissions:
       contents: read
     steps:
@@ -36,6 +37,24 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: native
+
+      - name: Point bindgen at libclang
+        shell: pwsh
+        run: |
+          $candidates = @(
+            "C:\Program Files\LLVM\bin",
+            "C:\Program Files (x86)\LLVM\bin",
+            "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\Llvm\x64\bin",
+            "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\Llvm\x64\bin"
+          )
+          foreach ($dir in $candidates) {
+            if (Test-Path (Join-Path $dir "libclang.dll")) {
+              Write-Host "libclang found in $dir"
+              "LIBCLANG_PATH=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+              exit 0
+            }
+          }
+          Write-Host "::warning title=libclang::libclang.dll not found in the usual places; bindgen may fail."
 
       # Short format gives `file:line:col: error[E0308]: …`, which is turned into
       # check annotations so the real message is readable from the run page.
