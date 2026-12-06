@@ -363,6 +363,9 @@ export async function llmChat(
         model: cfg.model,
         messages,
         stream: false,
+        // Keep the weights resident between replies. Without this Ollama drops
+        // the model after 5 idle minutes and the next answer pays a full load.
+        keep_alive: "30m",
         options: {
           temperature: opts.temperature ?? 0.4,
           num_predict: opts.maxTokens ?? 400,
@@ -384,6 +387,9 @@ export async function llmChat(
     temperature: opts.temperature ?? 0.4,
     max_tokens: opts.maxTokens ?? 400,
     stream: false,
+    // llama.cpp / KoboldCpp reuse the already-processed prefix of the prompt
+    // (the long system prompt + tool spec) instead of re-reading it each turn.
+    cache_prompt: true,
   });
   const headers = { "Content-Type": "application/json", ...authHeaders(cfg) };
   // Gateways disagree on the /v1 prefix — try with it, then without.

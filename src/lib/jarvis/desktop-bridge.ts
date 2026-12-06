@@ -442,6 +442,26 @@ export async function desktopNotify(title: string, body: string): Promise<boolea
 
 // ---------------- live stats ----------------
 
+let statsStreamStarted = false;
+
+/**
+ * Start the native 2-second stats stream. Idempotent on the JS side because
+ * the Rust command spawns a thread: calling it twice would stream twice.
+ */
+export async function startDesktopStats(): Promise<boolean> {
+  if (statsStreamStarted) return true;
+  const t = tauri();
+  if (!t) return false;
+  statsStreamStarted = true;
+  try {
+    await t.invoke("system_info_stream");
+    return true;
+  } catch {
+    statsStreamStarted = false;
+    return false;
+  }
+}
+
 export function onDesktopStats(
   handler: (info: DesktopSystemInfo) => void,
 ): () => void {

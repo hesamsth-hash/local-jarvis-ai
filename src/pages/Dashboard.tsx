@@ -30,12 +30,19 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { MediaViewer } from "@/components/jarvis/MediaViewer";
 import { MemoryPanel } from "@/components/jarvis/MemoryPanel";
 import { SessionBrief } from "@/components/jarvis/SessionBrief";
+import { SystemMeters } from "@/components/jarvis/SystemMeters";
 import { ModelSettings } from "@/components/jarvis/ModelSettings";
 import { PluginBay } from "@/components/jarvis/PluginBay";
 import { VoiceControls } from "@/components/jarvis/VoiceControls";
 import { useJarvis } from "@/components/jarvis/useJarvis";
 import { usePwaInstall } from "@/hooks/use-pwa-install";
-import { isDesktop, onDesktopStats, type DesktopSystemInfo } from "@/lib/jarvis/desktop-bridge";
+import {
+  desktopSystemInfo,
+  isDesktop,
+  onDesktopStats,
+  startDesktopStats,
+  type DesktopSystemInfo,
+} from "@/lib/jarvis/desktop-bridge";
 import type { VoiceState } from "@/lib/jarvis/types";
 import { recall } from "@/lib/jarvis/memory";
 import { cn } from "@/lib/utils";
@@ -73,10 +80,30 @@ export default function Dashboard() {
   const [greet] = useState(() => greeting());
   const [tagline] = useState(() => pick(TAGLINES));
 
-  // Live CPU/RAM from the native bridge (desktop + rooted Android stream every 2s).
+  // Live CPU/RAM from the native bridge. The stream never started before, so
+  // the readouts sat frozen; start it once and fall back to polling when the
+  // platform (pywebview) has no stream.
   useEffect(() => {
     if (!isDesktop()) return;
-    return onDesktopStats((info) => setSysInfo(info));
+    let streamed = false;
+    const off = onDesktopStats((info) => {
+      streamed = true;
+      setSysInfo(info);
+    });
+    void startDesktopStats();
+    let poll: ReturnType<typeof setInterval> | null = null;
+    const kick = setTimeout(() => {
+      if (streamed) return;
+      void desktopSystemInfo().then((info) => info && setSysInfo(info));
+      poll = setInterval(() => {
+        void desktopSystemInfo().then((info) => info && setSysInfo(info));
+      }, 3000);
+    }, 1600);
+    return () => {
+      off();
+      clearTimeout(kick);
+      if (poll) clearInterval(poll);
+    };
   }, []);
 
   useEffect(() => {
@@ -247,8 +274,8 @@ export default function Dashboard() {
                       ? jarvis.llm.model || "llm online"
                       : "offline",
                 },
-                { icon: Activity, key: "machine", value: machineChip(sysInfo) },
               ]}
+              footer={<SystemMeters info={sysInfo} />}
             />
 
             <div className="order-1 col-span-2 flex min-w-0 flex-col items-center gap-2 lg:order-2 lg:col-span-1">
@@ -360,23 +387,6 @@ export default function Dashboard() {
                 >
                   <Send className="size-4" />
                 </Button>
-              </div>
-              <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                {[
-                  "weather in Tokyo",
-                  "search fusion energy",
-                  "screen",
-                  "remind me in 10 minutes to stretch",
-                  "list files",
-                ].map((s) => (
-                  <button
-                    key={s}
-                    onClick={() => void jarvis.process(s, "text")}
-                    className="rounded-sm border border-primary/20 bg-primary/5 px-2.5 py-1 font-mono text-[10px] text-muted-foreground transition-colors hover:border-primary/50 hover:bg-primary/10 hover:text-primary"
-                  >
-                    {s}
-                  </button>
-                ))}
               </div>
             </div>
           </div>
@@ -670,6 +680,7 @@ function WaveRibbon({ state }: { state: string }) {
 function ConsoleRail({
   label,
   rows,
+  footer,
   className,
 }: {
   label: string;
@@ -678,6 +689,7 @@ function ConsoleRail({
     key: string;
     value: string;
   }[];
+  footer?: React.ReactNode;
   className?: string;
 }) {
   return (
@@ -699,6 +711,7 @@ function ConsoleRail({
           </li>
         ))}
       </ul>
+      {footer}
     </div>
   );
 }
@@ -760,18 +773,6 @@ function RailRow({ label, value }: { label: string; value: string }) {
       <p className="truncate font-mono text-[11px] text-foreground/85">{value}</p>
     </li>
   );
-}
-
-// Live machine chip: real CPU/RAM when the native bridge streams, estimates otherwise.
-function machineChip(info: DesktopSystemInfo | null): string {
-  if (info) {
-    const ramPct = info.total_memory_gb
-      ? Math.round((info.used_memory_gb / info.total_memory_gb) * 100)
-      : 0;
-    return `CPU ${info.cpu_usage_percent.toFixed(0)}% · RAM ${ramPct}%`;
-  }
-  const cores = navigator.hardwareConcurrency ?? 0;
-  return cores ? `${cores} cores` : "local";
 }
 
 function isAndroidLabel() {
