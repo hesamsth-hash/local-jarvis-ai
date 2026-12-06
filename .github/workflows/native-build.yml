@@ -47,6 +47,20 @@ jobs:
           fi
           exit $status
 
+      # Whatever cargo printed, make it readable: job logs need admin rights,
+      # check annotations do not.
+      - name: Report cargo output
+        if: failure()
+        shell: bash
+        run: |
+          if [ -f check.log ]; then
+            while IFS= read -r line; do
+              [ -n "$line" ] && echo "::error title=cargo::$line"
+            done < <(tail -n 45 check.log)
+          else
+            echo "::error title=cargo::cargo check produced no log file"
+          fi
+
       - name: Build native exe
         run: cargo build --release --target x86_64-pc-windows-msvc
 
