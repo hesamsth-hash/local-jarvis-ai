@@ -54,9 +54,15 @@ jobs:
         shell: bash
         run: |
           if [ -f check.log ]; then
+            # strip ANSI colour so the annotation reads cleanly
+            sed -E 's/\x1B\[[0-9;]*[A-Za-z]//g' check.log > clean.log || cp check.log clean.log
             while IFS= read -r line; do
-              [ -n "$line" ] && echo "::error title=cargo::$line"
-            done < <(tail -n 45 check.log)
+              [ -n "$line" ] && echo "::error title=cargo::${line:0:800}"
+            done < <(grep -E 'error(\[|:| )' clean.log | head -35)
+            echo "::error title=cargo::--- last lines ---"
+            while IFS= read -r line; do
+              [ -n "$line" ] && echo "::error title=cargo::${line:0:800}"
+            done < <(tail -n 8 clean.log)
           else
             echo "::error title=cargo::cargo check produced no log file"
           fi
