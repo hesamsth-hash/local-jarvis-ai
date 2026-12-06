@@ -74,10 +74,10 @@ pub fn model_path() -> PathBuf {
         .join("ggml-base.en.bin")
 }
 
-fn ensure(
-    slot: &mut Option<WhisperContext>,
+fn ensure<'a>(
+    slot: &'a mut Option<WhisperContext>,
     path: &PathBuf,
-) -> Result<&mut WhisperContext, String> {
+) -> Result<&'a mut WhisperContext, String> {
     if slot.is_none() {
         if !path.is_file() {
             return Err(format!(
