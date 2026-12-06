@@ -26,6 +26,7 @@ import {
   speakSystem,
   stopSystemSpeech,
   systemSpeechAvailable,
+  warmSystemVoice,
   type SystemVoice,
 } from "@/lib/jarvis/system-tts";
 import {
@@ -137,12 +138,10 @@ export function useJarvis() {
     error: null,
   });
   const [voice, setVoice] = useState(() => loadVoicePrefs().voice ?? "bm_george");
-  // Fast by default: the OS voice answers in about half a second and needs no
-  // model download. Kokoro stays one tap away for the nicer read.
+  // Kokoro is the voice; the machine's own engine is the "Fast" option and the
+  // automatic fallback while (or if) the neural model isn't loaded.
   const [ttsKind, setTtsKind] = useState<"kokoro" | "system">(
-    () =>
-      loadVoicePrefs().ttsEngine ??
-      (systemSpeechAvailable() ? "system" : "kokoro"),
+    () => loadVoicePrefs().ttsEngine ?? "kokoro",
   );
   const [systemVoice, setSystemVoice] = useState<string | null>(
     () => loadVoicePrefs().systemVoice ?? null,
@@ -443,6 +442,16 @@ export function useJarvis() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // ---------- voice warm-up ----------
+  // Both engines pay a one-off spin-up on their first utterance (WASM graph
+  // setup for Kokoro, audio-session start for the OS voice). Doing it at boot
+  // means the first answer is as quick as the tenth.
+  const kokoroWarmedRef = useRef(false);
+  useEffect(() => {
+    if (!systemSpeechAvailable()) return;
+    void loadSystemVoices().then(() => warmSystemVoice(systemVoice));
+  }, [systemVoice]);
+
   // ---------- engine loading ----------
   const loadEngines = useCallback(() => {
     setEngines((prev) => ({ ...prev, error: null }));
@@ -473,6 +482,14 @@ export function useJarvis() {
   useEffect(() => {
     loadEngines();
   }, [loadEngines]);
+
+  // Kokoro's first sentence pays the model's graph setup; prime it as soon as
+  // the model is ready (and again only if the voice changes before first use).
+  useEffect(() => {
+    if (engines.tts !== "ready" || kokoroWarmedRef.current) return;
+    kokoroWarmedRef.current = true;
+    void ttsEngine.warm(voice, speed);
+  }, [engines.tts, voice, speed]);
 
   // ---------- LLM ----------
   const handleTestLlm = useCallback(

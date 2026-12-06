@@ -280,33 +280,48 @@ samp {
 }
 
 /* ---------- Ambient backgrounds ---------- */
+/* The grid lives on a ::before plane that is one cell larger than its parent
+   and drifts by exactly that cell. It slides with a transform, so the browser
+   composites it on the GPU and only re-rasterises when it resizes — a
+   background-position animation would have repainted the whole viewport every
+   frame, which is exactly what a 4K screen can't afford. */
 .bg-grid {
+  position: relative;
+  /* the plane is one cell larger than the box; clip it instead of letting it
+     add a scrollbar on phones */
+  overflow: clip;
+}
+.bg-grid::before {
+  content: "";
+  position: absolute;
+  inset: -44px;
+  z-index: 0;
+  pointer-events: none;
   background-image:
     linear-gradient(to right, oklch(0.7 0.05 210 / 0.06) 1px, transparent 1px),
     linear-gradient(to bottom, oklch(0.7 0.05 210 / 0.06) 1px, transparent 1px);
   background-size: 44px 44px;
+  animation: grid-drift 5.6s linear infinite;
+  will-change: transform;
+  backface-visibility: hidden;
 }
-.dark .bg-grid {
+.dark .bg-grid::before {
   background-image:
     linear-gradient(to right, oklch(0.83 0.1 205 / 0.05) 1px, transparent 1px),
     linear-gradient(to bottom, oklch(0.83 0.1 205 / 0.05) 1px, transparent 1px);
 }
-/* The grid drifts one cell at a time so the console reads as a live window
-   instead of a printed page. background-position keeps it to a single cheap
-   repaint per frame; low-power devices keep the static grid. */
+/* One cell per cycle, so the loop is seamless. */
 @keyframes grid-drift {
   from {
-    background-position: 0 0;
+    transform: translate3d(0, 0, 0);
   }
   to {
-    background-position: 44px 44px;
+    transform: translate3d(44px, 44px, 0);
   }
 }
-.bg-grid {
-  animation: grid-drift 5.6s linear infinite;
-}
-.perf-lite .bg-grid {
+.perf-lite .bg-grid::before {
   animation: none;
+  will-change: auto;
 }
 
 /* Fine radar sweep — static (non-animated) so it never costs a frame.
@@ -627,7 +642,7 @@ samp {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .bg-grid,
+  .bg-grid::before,
   .orb-pulse,
   .orb-ring-slow,
   .orb-ring-reverse,

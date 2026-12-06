@@ -267,13 +267,13 @@ export function VoiceControls({
           <Volume2 className="size-3.5" />
           Voice
         </p>
-        {/* Two engines: the machine's own voice answers immediately, Kokoro
-            sounds better but waits on its model. */}
+        {/* Two engines: Kokoro is the default read, the machine's own voice is
+            the instant option (and the fallback while Kokoro loads). */}
         <div className="grid grid-cols-2 gap-1 rounded-lg bg-muted/50 p-1">
           {(
             [
-              { id: "system", label: "Fast · system" },
               { id: "kokoro", label: "Quality · Kokoro" },
+              { id: "system", label: "Fast · system" },
             ] as const
           ).map((option) => (
             <button

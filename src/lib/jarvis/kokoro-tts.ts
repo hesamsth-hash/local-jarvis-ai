@@ -138,6 +138,24 @@ class TtsEngine {
     this.onStateChange?.(false);
   }
 
+  /**
+   * Synthesise one short phrase and throw it away. The first real sentence
+   * otherwise pays the whole WASM graph setup; doing it at boot makes the
+   * first spoken reply as quick as the rest.
+   */
+  async warm(voice: string, speed: number): Promise<void> {
+    if (!this.tts) return;
+    try {
+      await this.tts.generate("Systems nominal.", {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        voice: voice as any,
+        speed,
+      });
+    } catch {
+      // warming is an optimisation — a failure must never surface
+    }
+  }
+
   async speak(
     text: string,
     voice: string,

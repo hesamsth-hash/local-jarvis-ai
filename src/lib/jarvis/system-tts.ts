@@ -1,9 +1,8 @@
 // Fast voice — the operating system's own speech engine (Windows SAPI, the
 // Web Speech backend elsewhere).
 //
-// Kokoro is the nicer voice, but its first word waits on a 40 MB model plus a
-// WASM synthesis pass per sentence. The system engine is already installed and
-// starts in roughly half a second, so it is the default and the fallback
+// Kokoro is the default voice. The system engine is already installed and
+// starts in roughly half a second, so it is the "Fast" option and the fallback
 // whenever Kokoro isn't loaded — a reply never goes silent.
 
 import { splitForSpeech } from "./kokoro-tts";
@@ -93,6 +92,31 @@ export function loadSystemVoices(timeoutMs = 1500): Promise<SystemVoice[]> {
 }
 
 let cancelCurrent: (() => void) | null = null;
+let warmed = false;
+
+/**
+ * Warm the platform engine once at boot with a silent word. The first real
+ * utterance otherwise pays the engine's spin-up (voice lookup + audio session
+ * start), which is most of the perceived delay in the first reply.
+ */
+export function warmSystemVoice(voiceId?: string | null) {
+  if (warmed || !systemSpeechAvailable()) return;
+  warmed = true;
+  const synth = window.speechSynthesis;
+  const utterance = new SpeechSynthesisUtterance(" ");
+  const picked = pickSystemVoice(synth.getVoices(), voiceId);
+  if (picked) {
+    utterance.voice = picked;
+    utterance.lang = picked.lang;
+  }
+  utterance.volume = 0;
+  utterance.rate = 2;
+  try {
+    synth.speak(utterance);
+  } catch {
+    warmed = false; // try again next boot rather than stay cold forever
+  }
+}
 
 /** Silence the system engine (the stop button, and every new reply). */
 export function stopSystemSpeech() {
