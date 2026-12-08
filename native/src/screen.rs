@@ -38,6 +38,3 @@ pub fn capture() -> Result<Shot, String> {
     })
 }
 
-pub fn metrics_via_enigo(state: &crate::input::InputState) -> Result<(i32, i32), String> {
-    state.main_display()
-}
