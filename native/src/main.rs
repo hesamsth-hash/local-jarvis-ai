@@ -17,12 +17,14 @@
 //
 // main.rs owns the state and layout; orb.rs paints the reactor, sys.rs samples
 // the machine, brain.rs talks to the model, audio.rs captures the mic, stt.rs
-// turns speech into text and tts.rs speaks the answers.
+// turns speech into text, tts.rs speaks the answers and store.rs keeps the
+// settings and the transcript between runs (in %USERPROFILE%\.jarvis).
 
 mod audio;
 mod brain;
 mod orb;
 mod stt;
+mod store;
 mod sys;
 mod tts;
 
@@ -30,6 +32,8 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::Duration;
 
 use eframe::egui::{self, Color32, RichText, Sense, Stroke};
+
+use store::Turn;
 
 const BG: Color32 = Color32::from_rgb(8, 14, 24);
 const PANEL: Color32 = Color32::from_rgb(11, 19, 32);
@@ -43,12 +47,6 @@ const AMBER: Color32 = Color32::from_rgb(255, 178, 92);
 const MAX_TURNS: usize = 200;
 const COMPOSER_HEIGHT: f32 = 210.0;
 
-struct Turn {
-    from_user: bool,
-    text: String,
-    error: bool,
-}
-
 struct Jarvis {
     input: String,
     turns: Vec<Turn>,
@@ -57,6 +55,8 @@ struct Jarvis {
     reply_rx: Receiver<Result<String, String>>,
     reply_tx: Sender<Result<String, String>>,
     brain: brain::LlmConfig,
+    /// Persisted between runs: speech on/off, and the brain address if set here.
+    settings: store::Settings,
     mic: Option<audio::Mic>,
     mic_error: Option<String>,
     mic_reported: bool,
@@ -87,24 +87,41 @@ impl Jarvis {
             Err(error) => (None, Some(error)),
         };
 
-        Self {
-            input: String::new(),
-            turns: vec![Turn {
+        // What the console remembered: its own settings, and the conversation.
+        let settings = store::Settings::load();
+        let speech_on = settings.speech_on;
+        let mut brain = brain::LlmConfig::from_env();
+        if let Some(url) = &settings.llm_url {
+            brain.url = url.clone();
+        }
+        if let Some(model) = &settings.llm_model {
+            brain.model = model.clone();
+        }
+
+        let mut turns = store::load_history();
+        if turns.is_empty() {
+            turns.push(Turn {
                 from_user: false,
                 text: "Console is native now. Type, or hold Ctrl+Space and speak.".to_string(),
                 error: false,
-            }],
+            });
+        }
+
+        Self {
+            input: String::new(),
+            turns,
             stats: sys::Stats::default(),
             stats_rx,
             reply_rx,
             reply_tx,
-            brain: brain::LlmConfig::from_env(),
+            brain,
+            settings,
             mic,
             mic_error,
             mic_reported: false,
             stt: stt::Transcriber::new(),
             speaker: tts::Speaker::new(),
-            speech_on: true,
+            speech_on,
             listening: false,
             transcribing: false,
             busy: false,
@@ -122,6 +139,7 @@ impl Jarvis {
         if self.turns.len() > MAX_TURNS {
             self.turns.drain(..self.turns.len() - MAX_TURNS);
         }
+        store::save_history(&self.turns);
     }
 
     /// Send a line to the brain. Runs on a worker thread; the answer arrives
@@ -149,6 +167,7 @@ impl Jarvis {
 
         if text == "/clear" {
             self.turns.clear();
+            store::save_history(&self.turns);
             return;
         }
         if self.busy {
@@ -357,6 +376,8 @@ impl Jarvis {
                     };
                     if ui.button(label).clicked() {
                         self.speech_on = !self.speech_on;
+                        self.settings.speech_on = self.speech_on;
+                        self.settings.save();
                     }
                 }
 
