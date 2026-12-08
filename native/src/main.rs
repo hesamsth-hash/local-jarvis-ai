@@ -201,6 +201,35 @@ impl Jarvis {
             }
             return;
         }
+        if let Some(rest) = text.strip_prefix("/notify ") {
+            let (title, body) = match rest.split_once('|') {
+                Some((a, b)) => (a.trim(), b.trim()),
+                None => (rest.trim(), ""),
+            };
+            match shell::notify(title, body) {
+                Ok(message) => self.push(false, message, false),
+                Err(error) => self.push(false, error, true),
+            }
+            return;
+        }
+        if text == "/status" {
+            let s = &self.stats;
+            let message = if s.ready() {
+                format!(
+                    "{} · {} · cpu {:.0}% · ram {:.1}/{:.1} GB · up {}",
+                    s.host,
+                    s.os,
+                    s.cpu,
+                    sys::gb(s.ram_used),
+                    sys::gb(s.ram_total),
+                    sys::uptime_text(s.uptime)
+                )
+            } else {
+                "stats not ready yet".to_string()
+            };
+            self.push(false, message, false);
+            return;
+        }
         if self.busy {
             return;
         }
@@ -426,7 +455,7 @@ impl Jarvis {
 
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.label(
-                        RichText::new("Ctrl+Space talk · /run · /open · ENTER send · ESC quits")
+                        RichText::new("Ctrl+Space talk · /run · /open · /notify · /status · ENTER send · ESC quits")
                             .size(9.0)
                             .color(DIM)
                             .monospace(),

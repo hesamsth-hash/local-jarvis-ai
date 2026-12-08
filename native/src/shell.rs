@@ -181,6 +181,51 @@ fn drain_join(handle: std::thread::JoinHandle<String>) -> String {
     handle.join().unwrap_or_default()
 }
 
+/// Show a system tray balloon notification. Uses only what ships with Windows,
+/// so there is no extra crate to fetch and no toast dependency to install.
+pub fn notify(title: &str, body: &str) -> Result<String, String> {
+    let title = title.trim();
+    let body = body.trim();
+    if title.is_empty() {
+        return Err("Usage: /notify <title> | <body>".to_string());
+    }
+    let script = format!(
+        "Add-Type -AssemblyName System.Windows.Forms; \
+         $n = New-Object System.Windows.Forms.NotifyIcon; \
+         $n.Icon = [System.Drawing.SystemIcons]::Information; \
+         $n.Visible = $true; \
+         $n.ShowBalloonTip(4000, '{title}', '{body}', [System.Windows.Forms.ToolTipIcon]::Info); \
+         Start-Sleep -Seconds 4; \
+         $n.Dispose();",
+        title = ps_quote(title),
+        body = ps_quote(body),
+    );
+    let mut command = Command::new("powershell.exe");
+    command.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    match command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(mut child) => {
+            let _ = child.wait();
+            Ok(format!("Notified: {title}"))
+        }
+        Err(error) => Err(format!("Couldn't notify ({error})")),
+    }
+}
+
+/// Quote a string for a single-quoted PowerShell literal.
+fn ps_quote(value: &str) -> String {
+    value.replace('\'', "''")
+}
+
 fn kill_tree(child: &mut Child) {
     #[cfg(windows)]
     {
