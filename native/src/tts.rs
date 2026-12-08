@@ -16,17 +16,24 @@
 //
 // Piper and SAPI both run as child processes, so the UI thread never blocks:
 // lines are queued to one worker thread that speaks them in order.
+//
+// Piper runs warm. Loading the 63 MB voice costs about 2.7 s, which would be
+// paid on every single answer, so one process is started at the first reply and
+// fed a JSON line per reply through --json-input. That leaves roughly 0.4–1.9 s
+// of actual synthesis. If the warm process dies or stops answering, the line is
+// synthesized one-shot, and SAPI still speaks when neither works.
 
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{channel, Sender};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-// Measured on this machine: about 5 s for a three-second sentence, roughly half
-// of it loading the voice. A long reply takes proportionally longer, so the
-// deadline is minutes rather than seconds — but a real hang is still killed.
+// Measured on this machine: about 5.7 s for a three-second sentence when the
+// process is cold, roughly half of it loading the voice; 0.4–1.9 s warm. A long
+// reply takes proportionally longer, so the deadline is minutes rather than
+// seconds — but a real hang still gets killed.
 const PIPER_TIMEOUT: Duration = Duration::from_secs(180);
 
 enum Engine {
@@ -70,8 +77,13 @@ impl Speaker {
         let label = engine.label();
         let (jobs, job_rx) = channel::<String>();
         thread::spawn(move || {
+            let mut warm: Option<Warm> = None;
             while let Ok(text) = job_rx.recv() {
-                speak(&engine, &text);
+                speak(&engine, &text, &mut warm);
+            }
+            // Closing the window shouldn't leave a Piper process behind.
+            if let Some(process) = warm {
+                process.stop();
             }
         });
 
@@ -222,7 +234,7 @@ fn length_scale() -> f32 {
         .unwrap_or(1.0)
 }
 
-fn speak(engine: &Engine, text: &str) {
+fn speak(engine: &Engine, text: &str, warm: &mut Option<Warm>) {
     // Spoken lines are prose, not markup: drop markdown noise and newlines.
     let line = text
         .replace(['*', '`', '#'], "")
@@ -238,12 +250,198 @@ fn speak(engine: &Engine, text: &str) {
             voice,
             length_scale,
         } => {
-            if !speak_piper(exe, voice, *length_scale, line) {
-                speak_sapi(line);
+            if !speak_warm(exe, voice, *length_scale, line, warm) {
+                eprintln!("speech: warm Piper unavailable, synthesizing one-shot");
+                if !speak_piper(exe, voice, *length_scale, line) {
+                    speak_sapi(line);
+                }
             }
         }
         Engine::Sapi => speak_sapi(line),
     }
+}
+
+/// A Piper process kept alive between replies.
+///
+/// `--json-input` makes it read one JSON object per line and keep going, so the
+/// voice is loaded once at the first reply instead of once per reply.
+struct Warm {
+    child: Child,
+    stdin: ChildStdin,
+    log: Receiver<String>,
+    seq: u64,
+}
+
+impl Warm {
+    fn start(exe: &Path, voice: &Path, length_scale: f32) -> Option<Self> {
+        let mut command = Command::new(exe);
+        command
+            .arg("-m")
+            .arg(voice)
+            .arg("--json-input")
+            .arg("--length_scale")
+            .arg(format!("{length_scale:.2}"))
+            .arg("--sentence_silence")
+            .arg("0.15")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        quiet(&mut command);
+
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                eprintln!("speech: couldn't start Piper ({error})");
+                return None;
+            }
+        };
+
+        let (Some(stdin), Some(stderr)) = (child.stdin.take(), child.stderr.take()) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        };
+
+        // Its log is the only completion signal available, so read it eagerly on
+        // a thread of its own; a full pipe would wedge Piper otherwise.
+        let (tx, log) = channel::<String>();
+        thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    break; // the speaker has gone away
+                }
+            }
+        });
+
+        Some(Self {
+            child,
+            stdin,
+            log,
+            seq: 0,
+        })
+    }
+
+    /// One line in, one played wav out. False means the process is unusable.
+    fn say(&mut self, text: &str) -> bool {
+        self.seq += 1;
+        let wav = std::env::temp_dir().join(format!(
+            "jarvis-speech-{}-{}.wav",
+            std::process::id(),
+            self.seq
+        ));
+        let _ = std::fs::remove_file(&wav);
+
+        let request = format!(
+            "{{\"text\":{},\"output_file\":{}}}\n",
+            json_string(text),
+            json_string(&wav.display().to_string())
+        );
+        if self.stdin.write_all(request.as_bytes()).is_err() || self.stdin.flush().is_err() {
+            return false;
+        }
+
+        // Piper logs one "Real-time factor" line per finished file and offers no
+        // other marker, so that is what completion looks like from here.
+        let deadline = Instant::now() + PIPER_TIMEOUT;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                eprintln!("speech: Piper took too long");
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                return false;
+            }
+            match self.log.recv_timeout(left) {
+                Ok(line) if line.contains("Real-time factor") => break,
+                Ok(line) => {
+                    let noise = line.trim();
+                    if !noise.is_empty()
+                        && !noise.contains("Loaded voice")
+                        && !noise.contains("Initialized piper")
+                    {
+                        eprintln!("speech: piper: {noise}");
+                    }
+                }
+                Err(_) => {
+                    // Timed out or the log thread ended: the process is gone.
+                    let _ = self.child.kill();
+                    let _ = self.child.wait();
+                    return false;
+                }
+            }
+        }
+
+        let played = settle(&wav) && play(&wav);
+        let _ = std::fs::remove_file(&wav);
+        played
+    }
+
+    fn stop(mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Speak through the kept-warm process, starting it on first use and replacing
+/// it once when it has died or stopped answering.
+fn speak_warm(
+    exe: &Path,
+    voice: &Path,
+    length_scale: f32,
+    text: &str,
+    warm: &mut Option<Warm>,
+) -> bool {
+    if warm.is_none() {
+        *warm = Warm::start(exe, voice, length_scale);
+    }
+    if warm.as_mut().is_some_and(|process| process.say(text)) {
+        return true;
+    }
+    // Died or wedged: one fresh process, then let the caller fall back.
+    *warm = Warm::start(exe, voice, length_scale);
+    let ok = warm.as_mut().is_some_and(|process| process.say(text));
+    if !ok {
+        *warm = None;
+    }
+    ok
+}
+
+/// Wait for the wav to stop growing. Piper logs completion before the file is
+/// necessarily closed, and playing a half-written header gives a clipped clip.
+fn settle(wav: &Path) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut last = u64::MAX;
+    while Instant::now() < deadline {
+        if let Ok(meta) = std::fs::metadata(wav) {
+            let len = meta.len();
+            if len > 44 && len == last {
+                return true;
+            }
+            last = len;
+        }
+        thread::sleep(Duration::from_millis(15));
+    }
+    wav.is_file()
+}
+
+/// A JSON string literal, quotes included: Piper's line protocol needs the text
+/// and the Windows path escaped, backslashes in particular.
+fn json_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            control if (control as u32) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", control as u32));
+            }
+            other => out.push(other),
+        }
+    }
+    format!("\"{out}\"")
 }
 
 /// Returns true only when Piper produced a wav and it was played.
