@@ -177,6 +177,7 @@ impl Jarvis {
             ]);
 
             let mut final_answer: Result<String, String> = Err("The brain didn't answer.".to_string());
+            let mut last_tool_results: Vec<String> = Vec::new();
             for _ in 0..8 {
                 match brain::chat_turn(&url, &model, &messages, &tools) {
                     Ok(brain::TurnResult::Final(t)) => {
@@ -205,6 +206,7 @@ impl Jarvis {
                         }));
                         for call in &calls {
                             let result = tools::execute(&call.name, &call.arguments, &input);
+                            last_tool_results.push(result.clone());
                             messages.as_array_mut().unwrap().push(serde_json::json!({
                                 "role": "tool",
                                 "tool_call_id": call.id,
@@ -217,6 +219,9 @@ impl Jarvis {
                         break;
                     }
                 }
+            }
+            if final_answer.is_err() && !last_tool_results.is_empty() {
+                final_answer = Ok(last_tool_results.join(" "));
             }
             let _ = tx.send(final_answer);
             ctx.request_repaint();
