@@ -10,9 +10,11 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
-const SYSTEM: &str = "You are JARVIS, a terse, precise desktop assistant running \
-natively on the user's own machine. Answer in one or two short sentences unless \
-asked for detail. No markdown headings, no filler.";
+pub const SYSTEM: &str = "You are JARVIS, a terse, precise desktop assistant running \
+natively on the user's own machine. You can control the machine through tools \
+(mouse, keyboard, screenshots, running commands, opening things). Use a tool \
+when the user asks for an action; otherwise answer in one or two short \
+sentences. No markdown headings, no filler.";
 
 pub struct LlmConfig {
     pub url: String,
@@ -37,21 +39,122 @@ impl LlmConfig {
     }
 }
 
-/// Ask the local model. Blocking — call it from a worker thread.
-pub fn ask(url: &str, model: &str, prompt: &str) -> Result<String, String> {
+/// One tool call requested by the model.
+#[derive(Clone, Debug)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: serde_json::Value,
+}
+
+/// Result of a single chat turn: either the final answer text, or a batch of
+/// tool calls the model wants executed before it answers.
+#[derive(Clone, Debug)]
+pub enum TurnResult {
+    Final(String),
+    ToolCalls(Vec<ToolCall>),
+}
+
+/// One chat turn with optional tool definitions. Blocking — worker thread.
+pub fn chat_turn(
+    url: &str,
+    model: &str,
+    messages: &serde_json::Value,
+    tools: &serde_json::Value,
+) -> Result<TurnResult, String> {
     let body = serde_json::json!({
         "model": model,
         "stream": false,
-        "messages": [
-            { "role": "system", "content": SYSTEM },
-            { "role": "user", "content": prompt },
-        ],
+        "messages": messages,
+        "tools": tools,
     })
     .to_string();
 
     let payload = http_post(url, &body)?;
     let text = String::from_utf8_lossy(&payload);
-    reply_text(&text)
+    parse_turn(&text)
+}
+
+/// Plain ask without tools (kept for callers that don't need them).
+pub fn ask(url: &str, model: &str, prompt: &str) -> Result<String, String> {
+    let messages = serde_json::json!([
+        { "role": "system", "content": SYSTEM },
+        { "role": "user", "content": prompt },
+    ]);
+    let tools = serde_json::json!([]);
+    match chat_turn(url, model, &messages, &tools)? {
+        TurnResult::Final(t) => Ok(t),
+        TurnResult::ToolCalls(_) => Err("The brain asked for a tool but none were offered.".to_string()),
+    }
+}
+
+fn parse_turn(raw: &str) -> Result<TurnResult, String> {
+    let value: serde_json::Value = match serde_json::from_str(raw) {
+        Ok(v) => v,
+        Err(_) => {
+            return Err(format!(
+                "The brain sent something that isn't JSON: {}",
+                truncate(raw, 220)
+            ))
+        }
+    };
+
+    if let Some(err) = value.get("error") {
+        let message = err
+            .get("message")
+            .and_then(|m| m.as_str())
+            .map(str::to_string)
+            .unwrap_or_else(|| err.to_string());
+        return Err(format!("The brain refused: {message}"));
+    }
+
+    let choice = value.get("choices").and_then(|c| c.get(0));
+    let message = choice.and_then(|c| c.get("message"));
+
+    // Tool calls take priority over content.
+    if let Some(calls) = message.and_then(|m| m.get("tool_calls")).and_then(|t| t.as_array()) {
+        if !calls.is_empty() {
+            let mut out = Vec::new();
+            for call in calls {
+                let id = call.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let function = call.get("function");
+                let name = function
+                    .and_then(|f| f.get("name"))
+                    .and_then(|n| n.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let arguments = function
+                    .and_then(|f| f.get("arguments"))
+                    .and_then(|a| {
+                        if let Some(s) = a.as_str() {
+                            serde_json::from_str(s).ok()
+                        } else {
+                            Some(a.clone())
+                        }
+                    })
+                    .unwrap_or(serde_json::json!({}));
+                out.push(ToolCall { id, name, arguments });
+            }
+            if !out.is_empty() {
+                return Ok(TurnResult::ToolCalls(out));
+            }
+        }
+    }
+
+    // Final text.
+    if let Some(text) = message.and_then(|m| m.get("content")).and_then(|c| c.as_str()) {
+        return Ok(TurnResult::Final(text.trim().to_string()));
+    }
+    for key in ["response", "content"] {
+        if let Some(text) = value.get(key).and_then(|c| c.as_str()) {
+            return Ok(TurnResult::Final(text.trim().to_string()));
+        }
+    }
+    if let Some(text) = choice.and_then(|c| c.get("text")).and_then(|t| t.as_str()) {
+        return Ok(TurnResult::Final(text.trim().to_string()));
+    }
+
+    Err(format!("Reply had no text in it: {}", truncate(raw, 220)))
 }
 
 fn reply_text(raw: &str) -> Result<String, String> {

@@ -26,6 +26,7 @@ mod brain;
 mod input;
 mod orb;
 mod screen;
+mod tools;
 mod shell;
 mod stt;
 mod store;
@@ -62,7 +63,7 @@ struct Jarvis {
     local_rx: Receiver<Result<String, String>>,
     local_tx: Sender<Result<String, String>>,
     /// OS input simulation (mouse, keyboard), ported from the Tauri commands.
-    input_state: input::InputState,
+    input_state: std::sync::Arc<input::InputState>,
     brain: brain::LlmConfig,
     /// Persisted between runs: speech on/off, and the brain address if set here.
     settings: store::Settings,
@@ -126,7 +127,7 @@ impl Jarvis {
             reply_tx,
             local_rx,
             local_tx,
-            input_state: input::InputState::new(),
+            input_state: std::sync::Arc::new(input::InputState::new()),
             brain,
             settings,
             mic,
@@ -156,7 +157,10 @@ impl Jarvis {
     }
 
     /// Send a line to the brain. Runs on a worker thread; the answer arrives
-    /// through `reply_rx` and is spoken if speech is on.
+    /// through `reply_rx` and is spoken if speech is on. The brain may call
+    /// desktop tools (mouse, keyboard, screenshot, shell, ...) before answering;
+    /// each call is executed here on the worker thread and its result is fed
+    /// back to the model.
     fn ask(&mut self, ctx: &egui::Context, text: String) {
         self.push(true, text.clone(), false);
         self.busy = true;
@@ -164,9 +168,57 @@ impl Jarvis {
         let (url, model) = (self.brain.url.clone(), self.brain.model.clone());
         let tx = self.reply_tx.clone();
         let ctx = ctx.clone();
+        let input = self.input_state.clone();
         std::thread::spawn(move || {
-            let answer = brain::ask(&url, &model, &text);
-            let _ = tx.send(answer);
+            let tools = tools::definitions();
+            let mut messages = serde_json::json!([
+                { "role": "system", "content": brain::SYSTEM },
+                { "role": "user", "content": text },
+            ]);
+
+            let mut final_answer: Result<String, String> = Err("The brain didn't answer.".to_string());
+            for _ in 0..8 {
+                match brain::chat_turn(&url, &model, &messages, &tools) {
+                    Ok(brain::TurnResult::Final(t)) => {
+                        final_answer = Ok(t);
+                        break;
+                    }
+                    Ok(brain::TurnResult::ToolCalls(calls)) => {
+                        // Record the assistant's tool request.
+                        let assistant_calls: Vec<serde_json::Value> = calls
+                            .iter()
+                            .map(|c| {
+                                serde_json::json!({
+                                    "id": c.id,
+                                    "type": "function",
+                                    "function": {
+                                        "name": c.name,
+                                        "arguments": c.arguments.to_string(),
+                                    }
+                                })
+                            })
+                            .collect();
+                        messages.as_array_mut().unwrap().push(serde_json::json!({
+                            "role": "assistant",
+                            "content": null,
+                            "tool_calls": assistant_calls,
+                        }));
+                        for call in &calls {
+                            let result = tools::execute(&call.name, &call.arguments, &input);
+                            messages.as_array_mut().unwrap().push(serde_json::json!({
+                                "role": "tool",
+                                "tool_call_id": call.id,
+                                "content": result,
+                            }));
+                        }
+                    }
+                    Err(e) => {
+                        final_answer = Err(e);
+                        break;
+                    }
+                }
+            }
+            let _ = tx.send(final_answer);
             ctx.request_repaint();
         });
     }
