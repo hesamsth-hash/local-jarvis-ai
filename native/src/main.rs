@@ -8,7 +8,10 @@
 // Talk:    hold Ctrl+Space, speak, let go
 // Brain:   JARVIS_LLM_URL / JARVIS_LLM_MODEL (defaults to Ollama)
 // Hearing: JARVIS_WHISPER_MODEL (defaults to %USERPROFILE%\.jarvis\models\
-//          ggml-base.en.bin)
+//          ggml-base.en.bin), language JARVIS_WHISPER_LANG
+// Speaking: Piper when installed (JARVIS_PIPER / JARVIS_PIPER_VOICE /
+//          JARVIS_PIPER_LENGTH_SCALE), otherwise the Windows voice
+// Setup:  powershell -ExecutionPolicy Bypass -File native\setup-voice.ps1
 //
 // main.rs owns the state and layout; orb.rs paints the reactor, sys.rs samples
 // the machine, brain.rs talks to the model, audio.rs captures the mic, stt.rs
@@ -336,17 +339,14 @@ impl Jarvis {
                 ui.add_space(4.0);
                 meter(ui, "MIC", &mic_text, if self.listening { level } else { 0.0 });
                 row(ui, "HEAR", &hearing);
-                row(
-                    ui,
-                    "SPEAK",
-                    if !self.speaker.available() {
-                        "not supported here"
-                    } else if self.speech_on {
-                        "on"
-                    } else {
-                        "muted"
-                    },
-                );
+                let speak = if !self.speaker.available() {
+                    "not supported here".to_string()
+                } else if self.speech_on {
+                    self.speaker.label().to_string()
+                } else {
+                    "muted".to_string()
+                };
+                row(ui, "SPEAK", &speak);
                 if self.speaker.available() {
                     let label = if self.speech_on {
                         "Mute spoken replies"
