@@ -8,7 +8,7 @@
 //   Piper:    JARVIS_PIPER         piper.exe, or the folder holding it
 //             JARVIS_PIPER_VOICE   the .onnx model (its .onnx.json sits beside it)
 //             JARVIS_PIPER_LENGTH_SCALE   1.0 normal, <1 faster (clamped 0.5–2.0)
-//   Defaults: %USERPROFILE%\.jarvis\piper\piper_windows_amd64\piper.exe
+//   Defaults: %USERPROFILE%\.jarvis\piper\piper.exe
 //             %USERPROFILE%\.jarvis\models\en_US-ljspeech-medium.onnx
 //
 // Install all of it with one command:
@@ -24,7 +24,10 @@ use std::sync::mpsc::{channel, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const PIPER_TIMEOUT: Duration = Duration::from_secs(45);
+// Measured on a 2023 laptop CPU: ~17 s to load the voice, then about 3.5x
+// real time, so a three-second sentence takes ~30 s. A minute-long sentence is
+// therefore normal, and killing it early would drop the reply entirely.
+const PIPER_TIMEOUT: Duration = Duration::from_secs(180);
 
 enum Engine {
     Piper {
@@ -129,14 +132,18 @@ fn piper_exe() -> Option<PathBuf> {
         Some(path) if path.is_file() => vec![path],
         Some(dir) => vec![
             dir.join("piper.exe"),
+            dir.join("piper").join("piper.exe"),
             dir.join("piper_windows_amd64").join("piper.exe"),
         ],
         None => home()
             .map(|home| {
+                // The 2023.11 windows zip unpacks to piper\piper.exe; the setup
+                // script flattens it to .jarvis\piper\piper.exe.
                 let base = home.join(".jarvis").join("piper");
                 vec![
-                    base.join("piper_windows_amd64").join("piper.exe"),
                     base.join("piper.exe"),
+                    base.join("piper").join("piper.exe"),
+                    base.join("piper_windows_amd64").join("piper.exe"),
                 ]
             })
             .unwrap_or_default(),
