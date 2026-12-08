@@ -4,6 +4,8 @@
 
 use std::sync::Mutex;
 
+use enigo::{Keyboard, Mouse};
+
 pub struct InputState(Mutex<Option<enigo::Enigo>>);
 
 impl InputState {
