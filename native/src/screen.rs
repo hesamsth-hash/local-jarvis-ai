@@ -6,6 +6,9 @@
 use std::fs;
 use std::path::PathBuf;
 
+use screenshots::image::codecs::png::PngEncoder;
+use screenshots::image::{ExtendedColorType, ImageEncoder};
+
 pub struct Shot {
     pub path: PathBuf,
     pub width: u32,
@@ -17,7 +20,11 @@ pub fn capture() -> Result<Shot, String> {
     let screen = screens.first().ok_or_else(|| "no screen found".to_string())?;
     let shot = screen.capture().map_err(|e| format!("capture failed: {e}"))?;
     let (w, h) = (shot.width(), shot.height());
-    let png = shot.to_png().map_err(|e| format!("png encode failed: {e}"))?;
+
+    let mut png = Vec::new();
+    PngEncoder::new(&mut png)
+        .write_image(shot.as_raw(), w, h, ExtendedColorType::Rgba8)
+        .map_err(|e| format!("png encode failed: {e}"))?;
 
     let dir = crate::store::folder();
     let _ = fs::create_dir_all(&dir);

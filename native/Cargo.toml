@@ -20,8 +20,6 @@ whisper-rs = "0.16"
 enigo = "0.2"
 # Screen capture (port of desktop_picture).
 screenshots = "0.8"
-# PNG -> base64 for the data URI (kept for parity, though we save to a file).
-base64 = "0.22"
 
 [[bin]]
 name = "jarvis-native"
