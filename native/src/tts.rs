@@ -77,7 +77,16 @@ impl Speaker {
         let label = engine.label();
         let (jobs, job_rx) = channel::<String>();
         thread::spawn(move || {
-            let mut warm: Option<Warm> = None;
+            // Load the voice now, while the console is still drawing, so even the
+            // first answer skips the seconds the load costs.
+            let mut warm = match &engine {
+                Engine::Piper {
+                    exe,
+                    voice,
+                    length_scale,
+                } => Warm::start(exe, voice, *length_scale),
+                Engine::Sapi => None,
+            };
             while let Ok(text) = job_rx.recv() {
                 speak(&engine, &text, &mut warm);
             }
