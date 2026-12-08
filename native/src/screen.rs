@@ -7,7 +7,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use screenshots::image::codecs::png::PngEncoder;
-use screenshots::image::{ExtendedColorType, ImageEncoder};
+use screenshots::image::{ColorType, ImageEncoder};
 
 pub struct Shot {
     pub path: PathBuf,
@@ -23,7 +23,7 @@ pub fn capture() -> Result<Shot, String> {
 
     let mut png = Vec::new();
     PngEncoder::new(&mut png)
-        .write_image(shot.as_raw(), w, h, ExtendedColorType::Rgba8)
+        .write_image(shot.as_raw(), w, h, ColorType::Rgba8)
         .map_err(|e| format!("png encode failed: {e}"))?;
 
     let dir = crate::store::folder();
