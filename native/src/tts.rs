@@ -26,7 +26,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -298,7 +298,6 @@ fn speak(engine: &Engine, text: &str, warm: &mut Option<Warm>) {
 struct Warm {
     child: Child,
     stdin: ChildStdin,
-    log: Receiver<String>,
     seq: u64,
 }
 
@@ -332,13 +331,16 @@ impl Warm {
             return None;
         };
 
-        // Its log is the only completion signal available, so read it eagerly on
-        // a thread of its own; a full pipe would wedge Piper otherwise.
-        let (tx, log) = channel::<String>();
+        // Nothing waits on this log — the wav header is the completion signal —
+        // but the pipe has to be drained or a chatty Piper blocks on a full one.
         thread::spawn(move || {
             for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                if tx.send(line).is_err() {
-                    break; // the speaker has gone away
+                let noise = line.trim();
+                if !noise.is_empty()
+                    && !noise.contains("Loaded voice")
+                    && !noise.contains("Initialized piper")
+                {
+                    eprintln!("speech: piper: {noise}");
                 }
             }
         });
@@ -346,7 +348,6 @@ impl Warm {
         Some(Self {
             child,
             stdin,
-            log,
             seq: 0,
         })
     }
@@ -370,38 +371,9 @@ impl Warm {
             return false;
         }
 
-        // Piper logs one "Real-time factor" line per finished file and offers no
-        // other marker, so that is what completion looks like from here.
-        let deadline = Instant::now() + PIPER_TIMEOUT;
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                eprintln!("speech: Piper took too long");
-                let _ = self.child.kill();
-                let _ = self.child.wait();
-                return false;
-            }
-            match self.log.recv_timeout(left) {
-                Ok(line) if line.contains("Real-time factor") => break,
-                Ok(line) => {
-                    let noise = line.trim();
-                    if !noise.is_empty()
-                        && !noise.contains("Loaded voice")
-                        && !noise.contains("Initialized piper")
-                    {
-                        eprintln!("speech: piper: {noise}");
-                    }
-                }
-                Err(_) => {
-                    // Timed out or the log thread ended: the process is gone.
-                    let _ = self.child.kill();
-                    let _ = self.child.wait();
-                    return false;
-                }
-            }
-        }
-
-        let played = settle(&wav) && play(&wav);
+        // The wav says for itself when it is finished: see wait_for_wav.
+        let ok = wait_for_wav(&wav, &mut self.child);
+        let played = ok && play(&wav);
         let _ = std::fs::remove_file(&wav);
         played
     }
@@ -436,22 +408,45 @@ fn speak_warm(
     ok
 }
 
-/// Wait for the wav to stop growing. Piper logs completion before the file is
-/// necessarily closed, and playing a half-written header gives a clipped clip.
-fn settle(wav: &Path) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(2);
-    let mut last = u64::MAX;
+/// Wait for the wav to be finished. Piper's log wording is not part of this —
+/// a RIFF header whose sizes agree with the length of the file can only exist
+/// once the writer has closed it, whatever the process prints.
+fn wait_for_wav(wav: &Path, child: &mut Child) -> bool {
+    let deadline = Instant::now() + PIPER_TIMEOUT;
     while Instant::now() < deadline {
-        if let Ok(meta) = std::fs::metadata(wav) {
-            let len = meta.len();
-            if len > 44 && len == last {
-                return true;
-            }
-            last = len;
+        if complete_wav(wav) {
+            return true;
         }
-        thread::sleep(Duration::from_millis(15));
+        match child.try_wait() {
+            // It exited: one last look, in case it finished and stopped.
+            Ok(Some(_)) => return complete_wav(wav),
+            Ok(None) => thread::sleep(Duration::from_millis(15)),
+            Err(_) => return false,
+        }
     }
-    wav.is_file()
+    eprintln!("speech: Piper took too long");
+    let _ = child.kill();
+    let _ = child.wait();
+    false
+}
+
+/// A wav that adds up: RIFF, WAVE, and a header size that matches the file.
+fn complete_wav(wav: &Path) -> bool {
+    let Ok(mut file) = std::fs::File::open(wav) else {
+        return false;
+    };
+    let mut head = [0u8; 12];
+    if file.read_exact(&mut head).is_err() {
+        return false;
+    }
+    if &head[0..4] != b"RIFF" || &head[8..12] != b"WAVE" {
+        return false;
+    }
+    let riff = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as u64;
+    let Ok(meta) = std::fs::metadata(wav) else {
+        return false;
+    };
+    meta.len() > 44 && riff + 8 == meta.len()
 }
 
 /// A JSON string literal, quotes included: Piper's line protocol needs the text
