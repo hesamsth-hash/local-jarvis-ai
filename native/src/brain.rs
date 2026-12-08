@@ -62,17 +62,41 @@ pub fn chat_turn(
     messages: &serde_json::Value,
     tools: &serde_json::Value,
 ) -> Result<TurnResult, String> {
-    let body = serde_json::json!({
+    // tool_choice "auto" nudges supporting models into actually emitting a
+    // tool call instead of answering in prose.
+    let body_with_tools = serde_json::json!({
         "model": model,
         "stream": false,
         "messages": messages,
         "tools": tools,
+        "tool_choice": "auto",
     })
     .to_string();
 
-    let payload = http_post(url, &body)?;
-    let text = String::from_utf8_lossy(&payload);
-    parse_turn(&text)
+    match http_post(url, &body_with_tools) {
+        Ok(payload) => {
+            let text = String::from_utf8_lossy(&payload);
+            parse_turn(&text)
+        }
+        Err(first) => {
+            // Some local servers reject the tools field outright. Retry once
+            // without tools/tool_choice; if that also fails, keep the original
+            // error so the real cause isn't masked.
+            let body_plain = serde_json::json!({
+                "model": model,
+                "stream": false,
+                "messages": messages,
+            })
+            .to_string();
+            match http_post(url, &body_plain) {
+                Ok(payload) => {
+                    let text = String::from_utf8_lossy(&payload);
+                    parse_turn(&text)
+                }
+                Err(_) => Err(first),
+            }
+        }
+    }
 }
 
 /// Plain ask without tools (kept for callers that don't need them).
