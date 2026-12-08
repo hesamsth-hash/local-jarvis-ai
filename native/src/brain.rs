@@ -76,18 +76,6 @@ pub fn chat_turn(
 }
 
 /// Plain ask without tools (kept for callers that don't need them).
-pub fn ask(url: &str, model: &str, prompt: &str) -> Result<String, String> {
-    let messages = serde_json::json!([
-        { "role": "system", "content": SYSTEM },
-        { "role": "user", "content": prompt },
-    ]);
-    let tools = serde_json::json!([]);
-    match chat_turn(url, model, &messages, &tools)? {
-        TurnResult::Final(t) => Ok(t),
-        TurnResult::ToolCalls(_) => Err("The brain asked for a tool but none were offered.".to_string()),
-    }
-}
-
 fn parse_turn(raw: &str) -> Result<TurnResult, String> {
     let value: serde_json::Value = match serde_json::from_str(raw) {
         Ok(v) => v,
@@ -152,54 +140,6 @@ fn parse_turn(raw: &str) -> Result<TurnResult, String> {
     }
     if let Some(text) = choice.and_then(|c| c.get("text")).and_then(|t| t.as_str()) {
         return Ok(TurnResult::Final(text.trim().to_string()));
-    }
-
-    Err(format!("Reply had no text in it: {}", truncate(raw, 220)))
-}
-
-fn reply_text(raw: &str) -> Result<String, String> {
-    let value: serde_json::Value = match serde_json::from_str(raw) {
-        Ok(v) => v,
-        Err(_) => {
-            return Err(format!(
-                "The brain sent something that isn't JSON: {}",
-                truncate(raw, 220)
-            ))
-        }
-    };
-
-    if let Some(err) = value.get("error") {
-        let message = err
-            .get("message")
-            .and_then(|m| m.as_str())
-            .map(str::to_string)
-            .unwrap_or_else(|| err.to_string());
-        return Err(format!("The brain refused: {message}"));
-    }
-
-    // OpenAI-style (Ollama, llama.cpp, KoboldCpp, LM Studio) …
-    if let Some(text) = value
-        .get("choices")
-        .and_then(|c| c.get(0))
-        .and_then(|c| c.get("message"))
-        .and_then(|m| m.get("content"))
-        .and_then(|c| c.as_str())
-    {
-        return Ok(text.trim().to_string());
-    }
-    // … completion-style, and llama.cpp's /completion endpoint.
-    for key in ["response", "content"] {
-        if let Some(text) = value.get(key).and_then(|c| c.as_str()) {
-            return Ok(text.trim().to_string());
-        }
-    }
-    if let Some(text) = value
-        .get("choices")
-        .and_then(|c| c.get(0))
-        .and_then(|c| c.get("text"))
-        .and_then(|c| c.as_str())
-    {
-        return Ok(text.trim().to_string());
     }
 
     Err(format!("Reply had no text in it: {}", truncate(raw, 220)))
