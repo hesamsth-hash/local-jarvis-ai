@@ -12,6 +12,7 @@
 // Speaking: Piper when installed (JARVIS_PIPER / JARVIS_PIPER_VOICE /
 //          JARVIS_PIPER_LENGTH_SCALE), otherwise the Windows voice
 // Setup:  powershell -ExecutionPolicy Bypass -File native\setup-voice.ps1
+// Check:  JARVIS.exe --voice-check prints the SPEAK row and its paths, then exits
 //
 // main.rs owns the state and layout; orb.rs paints the reactor, sys.rs samples
 // the machine, brain.rs talks to the model, audio.rs captures the mic, stt.rs
@@ -560,6 +561,12 @@ fn meter(ui: &mut egui::Ui, label: &str, value: &str, fraction: f32) {
 }
 
 fn main() -> eframe::Result<()> {
+    // Asked for the voice readout only: print it and never open the window.
+    if std::env::args().skip(1).any(|arg| arg == "--voice-check") {
+        println!("{}", tts::report());
+        return Ok(());
+    }
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("JARVIS — Local Console")

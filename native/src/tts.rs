@@ -177,6 +177,43 @@ fn with_json(model: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// `--voice-check`: the text the SPEAK row shows, and the paths behind it,
+/// printed instead of opening the window.
+pub fn report() -> String {
+    let engine = detect();
+    let mut out = format!(
+        "SPEAK        {}",
+        engine
+            .as_ref()
+            .map(|engine| engine.label())
+            .unwrap_or_else(|| "none".to_string())
+    );
+
+    if cfg!(not(windows)) {
+        out.push_str("\n             speech out is Windows-only");
+        return out;
+    }
+
+    match piper_exe() {
+        Some(path) => out.push_str(&format!("\npiper        {}", path.display())),
+        None => out.push_str(
+            "\npiper        not found (default: %USERPROFILE%\\.jarvis\\piper\\piper.exe)",
+        ),
+    }
+    match piper_voice() {
+        Some(path) => {
+            out.push_str(&format!("\nvoice        {}", path.display()));
+            out.push_str(&format!("\nconfig       {}", with_json(&path).display()));
+        }
+        None => out.push_str(
+            "\nvoice        not found (default: %USERPROFILE%\\.jarvis\\models\\\
+             en_US-ljspeech-medium.onnx)",
+        ),
+    }
+    out.push_str(&format!("\nlength_scale {:.2}", length_scale()));
+    out
+}
+
 fn length_scale() -> f32 {
     std::env::var("JARVIS_PIPER_LENGTH_SCALE")
         .ok()
