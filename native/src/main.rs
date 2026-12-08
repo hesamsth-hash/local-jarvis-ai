@@ -17,12 +17,14 @@
 //
 // main.rs owns the state and layout; orb.rs paints the reactor, sys.rs samples
 // the machine, brain.rs talks to the model, audio.rs captures the mic, stt.rs
-// turns speech into text, tts.rs speaks the answers and store.rs keeps the
-// settings and the transcript between runs (in %USERPROFILE%\.jarvis).
+// turns speech into text, tts.rs speaks the answers, shell.rs runs commands and
+// opens things, and store.rs keeps the settings and the transcript between runs
+// (in %USERPROFILE%\.jarvis).
 
 mod audio;
 mod brain;
 mod orb;
+mod shell;
 mod stt;
 mod store;
 mod sys;
@@ -54,6 +56,9 @@ struct Jarvis {
     stats_rx: Receiver<sys::Stats>,
     reply_rx: Receiver<Result<String, String>>,
     reply_tx: Sender<Result<String, String>>,
+    /// Results of /run, which are shown but never spoken.
+    local_rx: Receiver<Result<String, String>>,
+    local_tx: Sender<Result<String, String>>,
     brain: brain::LlmConfig,
     /// Persisted between runs: speech on/off, and the brain address if set here.
     settings: store::Settings,
@@ -79,6 +84,7 @@ impl Jarvis {
         let (stats_tx, stats_rx) = channel();
         sys::spawn(stats_tx);
         let (reply_tx, reply_rx) = channel();
+        let (local_tx, local_rx) = channel();
 
         // A missing or busy microphone is not fatal: typing still works, and
         // the reason is shown rather than swallowed.
@@ -114,6 +120,8 @@ impl Jarvis {
             stats_rx,
             reply_rx,
             reply_tx,
+            local_rx,
+            local_tx,
             brain,
             settings,
             mic,
@@ -170,6 +178,29 @@ impl Jarvis {
             store::save_history(&self.turns);
             return;
         }
+        if let Some(script) = text.strip_prefix("/run ") {
+            if script.trim().is_empty() {
+                self.push(false, "Nothing to run — try /run dir".to_string(), true);
+                return;
+            }
+            self.busy = true;
+            let tx = self.local_tx.clone();
+            let ctx = ctx.clone();
+            let script = script.to_string();
+            std::thread::spawn(move || {
+                let output = shell::run(&script, std::time::Duration::from_secs(30));
+                let _ = tx.send(Ok(output.summary()));
+                ctx.request_repaint();
+            });
+            return;
+        }
+        if let Some(target) = text.strip_prefix("/open ") {
+            match shell::open(target.trim()) {
+                Ok(message) => self.push(false, message, false),
+                Err(error) => self.push(false, error, true),
+            }
+            return;
+        }
         if self.busy {
             return;
         }
@@ -189,6 +220,13 @@ impl Jarvis {
                     }
                     self.push(false, text, false);
                 }
+                Err(error) => self.push(false, error, true),
+            }
+        }
+        while let Ok(reply) = self.local_rx.try_recv() {
+            self.busy = false;
+            match reply {
+                Ok(text) => self.push(false, text, false),
                 Err(error) => self.push(false, error, true),
             }
         }
@@ -388,7 +426,7 @@ impl Jarvis {
 
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.label(
-                        RichText::new("Ctrl+Space talk · ENTER send · ESC quits")
+                        RichText::new("Ctrl+Space talk · /run · /open · ENTER send · ESC quits")
                             .size(9.0)
                             .color(DIM)
                             .monospace(),
