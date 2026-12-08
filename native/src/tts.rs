@@ -24,9 +24,9 @@ use std::sync::mpsc::{channel, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-// Measured on a 2023 laptop CPU: ~17 s to load the voice, then about 3.5x
-// real time, so a three-second sentence takes ~30 s. A minute-long sentence is
-// therefore normal, and killing it early would drop the reply entirely.
+// Measured on this machine: about 5 s for a three-second sentence, roughly half
+// of it loading the voice. A long reply takes proportionally longer, so the
+// deadline is minutes rather than seconds — but a real hang is still killed.
 const PIPER_TIMEOUT: Duration = Duration::from_secs(180);
 
 enum Engine {
