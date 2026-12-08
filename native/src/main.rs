@@ -165,6 +165,18 @@ impl Jarvis {
         self.push(true, text.clone(), false);
         self.busy = true;
 
+        // Recent conversation history gives the brain multi-turn memory.
+        // Skip the turn we just pushed (current user line) — it is added below.
+        let mut history_msgs: Vec<serde_json::Value> = Vec::new();
+        let prior: Vec<&Turn> = self.turns.iter().rev().skip(1).take(10).collect();
+        for t in prior.into_iter().rev() {
+            if t.error {
+                continue;
+            }
+            let role = if t.from_user { "user" } else { "assistant" };
+            history_msgs.push(serde_json::json!({ "role": role, "content": t.text }));
+        }
+
         let (url, model) = (self.brain.url.clone(), self.brain.model.clone());
         let tx = self.reply_tx.clone();
         let ctx = ctx.clone();
@@ -173,8 +185,12 @@ impl Jarvis {
             let tools = tools::definitions();
             let mut messages = serde_json::json!([
                 { "role": "system", "content": brain::SYSTEM },
-                { "role": "user", "content": text },
             ]);
+            let arr = messages.as_array_mut().unwrap();
+            for m in history_msgs {
+                arr.push(m);
+            }
+            arr.push(serde_json::json!({ "role": "user", "content": text }));
 
             let mut final_answer: Result<String, String> = Err("The brain didn't answer.".to_string());
             let mut last_tool_results: Vec<String> = Vec::new();

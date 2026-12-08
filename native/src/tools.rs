@@ -80,11 +80,22 @@ pub fn definitions() -> Value {
     ])
 }
 
+const MAX_TOOL_RESULT: usize = 2000;
+
+fn truncate_result(s: String) -> String {
+    if s.chars().count() <= MAX_TOOL_RESULT {
+        s
+    } else {
+        let cut: String = s.chars().take(MAX_TOOL_RESULT).collect();
+        format!("{cut}\n… (truncated)")
+    }
+}
+
 pub fn execute(name: &str, args: &Value, input: &Arc<InputState>) -> String {
     let get_i = |key: &str| args.get(key).and_then(|v| v.as_i64()).map(|n| n as i32);
     let get_str = |key: &str| args.get(key).and_then(|v| v.as_str()).unwrap_or("").to_string();
 
-    match name {
+    let out = match name {
         "mouse_move" => {
             let x = get_i("x").unwrap_or(0);
             let y = get_i("y").unwrap_or(0);
@@ -157,5 +168,6 @@ pub fn execute(name: &str, args: &Value, input: &Arc<InputState>) -> String {
             Err(e) => e,
         },
         other => format!("Unknown tool: {other}"),
-    }
+    };
+    truncate_result(out)
 }
