@@ -16,6 +16,8 @@ cpal = "0.15"
 # Whisper speech-to-text. Builds whisper.cpp, so it needs CMake + MSVC;
 # WHISPER_DONT_GENERATE_BINDINGS=1 keeps it from also needing LLVM.
 whisper-rs = "0.16"
+# OS input simulation, ported from the Tauri commands (enigo 0.2 API).
+enigo = "0.2"
 
 [[bin]]
 name = "jarvis-native"

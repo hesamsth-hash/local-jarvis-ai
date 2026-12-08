@@ -18,11 +18,12 @@
 // main.rs owns the state and layout; orb.rs paints the reactor, sys.rs samples
 // the machine, brain.rs talks to the model, audio.rs captures the mic, stt.rs
 // turns speech into text, tts.rs speaks the answers, shell.rs runs commands and
-// opens things, and store.rs keeps the settings and the transcript between runs
-// (in %USERPROFILE%\.jarvis).
+// opens things, input.rs simulates keyboard and mouse, and store.rs keeps the
+// settings and the transcript between runs (in %USERPROFILE%\.jarvis).
 
 mod audio;
 mod brain;
+mod input;
 mod orb;
 mod shell;
 mod stt;
@@ -59,6 +60,8 @@ struct Jarvis {
     /// Results of /run, which are shown but never spoken.
     local_rx: Receiver<Result<String, String>>,
     local_tx: Sender<Result<String, String>>,
+    /// OS input simulation (mouse, keyboard), ported from the Tauri commands.
+    input_state: input::InputState,
     brain: brain::LlmConfig,
     /// Persisted between runs: speech on/off, and the brain address if set here.
     settings: store::Settings,
@@ -122,6 +125,7 @@ impl Jarvis {
             reply_tx,
             local_rx,
             local_tx,
+            input_state: input::InputState::new(),
             brain,
             settings,
             mic,
@@ -228,6 +232,69 @@ impl Jarvis {
                 "stats not ready yet".to_string()
             };
             self.push(false, message, false);
+            return;
+        }
+        // --- input simulation (ported from the Tauri commands) ---
+        if let Some(rest) = text.strip_prefix("/move ") {
+            let mut parts: Vec<&str> = rest.split_whitespace().collect();
+            let relative = if parts.first() == Some(&"rel") {
+                parts.remove(0);
+                true
+            } else {
+                false
+            };
+            if parts.len() == 2 {
+                if let (Ok(x), Ok(y)) = (parts[0].parse::<i32>(), parts[1].parse::<i32>()) {
+                    match self.input_state.move_mouse(x, y, relative) {
+                        Ok(m) => self.push(false, m, false),
+                        Err(e) => self.push(false, e, true),
+                    }
+                    return;
+                }
+            }
+            self.push(false, "Usage: /move [rel] <x> <y>".to_string(), true);
+            return;
+        }
+        if let Some(rest) = text.strip_prefix("/click") {
+            let mut parts = rest.split_whitespace();
+            let button = parts.next().unwrap_or("left");
+            let kind = parts.next().unwrap_or("click");
+            match self.input_state.click(button, kind) {
+                Ok(m) => self.push(false, m, false),
+                Err(e) => self.push(false, e, true),
+            }
+            return;
+        }
+        if let Some(rest) = text.strip_prefix("/scroll ") {
+            if let Ok(amount) = rest.trim().parse::<i32>() {
+                match self.input_state.scroll(amount) {
+                    Ok(m) => self.push(false, m, false),
+                    Err(e) => self.push(false, e, true),
+                }
+                return;
+            }
+            self.push(false, "Usage: /scroll <amount>".to_string(), true);
+            return;
+        }
+        if let Some(rest) = text.strip_prefix("/key ") {
+            match self.input_state.key(rest.trim()) {
+                Ok(m) => self.push(false, m, false),
+                Err(e) => self.push(false, e, true),
+            }
+            return;
+        }
+        if let Some(rest) = text.strip_prefix("/type ") {
+            match self.input_state.type_text(rest) {
+                Ok(m) => self.push(false, m, false),
+                Err(e) => self.push(false, e, true),
+            }
+            return;
+        }
+        if text == "/dblclick" {
+            match self.input_state.double_click() {
+                Ok(m) => self.push(false, m, false),
+                Err(e) => self.push(false, e, true),
+            }
             return;
         }
         if self.busy {
@@ -455,7 +522,7 @@ impl Jarvis {
 
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.label(
-                        RichText::new("Ctrl+Space talk · /run · /open · /notify · /status · ENTER send · ESC quits")
+                        RichText::new("Ctrl+Space talk · /move · /click · /key · /type · /run · ENTER send · ESC quits")
                             .size(9.0)
                             .color(DIM)
                             .monospace(),
