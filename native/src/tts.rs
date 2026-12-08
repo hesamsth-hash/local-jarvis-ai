@@ -226,6 +226,36 @@ pub fn report() -> String {
     out
 }
 
+/// `--voice-test`: speak two short lines through the same worker the window
+/// uses, timing each, so the warm path can be measured without a window, a mic
+/// or a model behind it.
+pub fn self_test() -> String {
+    let Some(engine) = detect() else {
+        return "SPEAK        none".to_string();
+    };
+
+    let mut out = format!("SPEAK        {}", engine.label());
+    let lines = [
+        "Warm check one. The reactor is stable.",
+        "Warm check two. Same process, second line.",
+    ];
+    let mut warm: Option<Warm> = None;
+    for (index, line) in lines.iter().enumerate() {
+        let start = Instant::now();
+        speak(&engine, line, &mut warm);
+        out.push_str(&format!(
+            "\nline {}       {:.2}s",
+            index + 1,
+            start.elapsed().as_secs_f64()
+        ));
+    }
+    if let Some(process) = warm {
+        process.stop();
+    }
+    out.push_str("\n             line 1 pays the voice load, line 2 is the warm cost");
+    out
+}
+
 fn length_scale() -> f32 {
     std::env::var("JARVIS_PIPER_LENGTH_SCALE")
         .ok()

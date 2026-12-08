@@ -13,6 +13,7 @@
 //          JARVIS_PIPER_LENGTH_SCALE), otherwise the Windows voice
 // Setup:  powershell -ExecutionPolicy Bypass -File native\setup-voice.ps1
 // Check:  JARVIS.exe --voice-check prints the SPEAK row and its paths, then exits
+//         JARVIS.exe --voice-test speaks two lines and times each, then exits
 //
 // main.rs owns the state and layout; orb.rs paints the reactor, sys.rs samples
 // the machine, brain.rs talks to the model, audio.rs captures the mic, stt.rs
@@ -564,6 +565,12 @@ fn main() -> eframe::Result<()> {
     // Asked for the voice readout only: print it and never open the window.
     if std::env::args().skip(1).any(|arg| arg == "--voice-check") {
         println!("{}", tts::report());
+        return Ok(());
+    }
+
+    // Measures the warm path on this machine, in this build, out loud.
+    if std::env::args().skip(1).any(|arg| arg == "--voice-test") {
+        println!("{}", tts::self_test());
         return Ok(());
     }
 
