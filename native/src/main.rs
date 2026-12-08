@@ -25,6 +25,7 @@ mod audio;
 mod brain;
 mod input;
 mod orb;
+mod screen;
 mod shell;
 mod stt;
 mod store;
@@ -297,6 +298,78 @@ impl Jarvis {
             }
             return;
         }
+        if text == "/screenshot" {
+            match screen::capture() {
+                Ok(shot) => self.push(
+                    false,
+                    format!(
+                        "Screenshot saved: {} ({}x{}).",
+                        shot.path.display(),
+                        shot.width,
+                        shot.height
+                    ),
+                    false,
+                ),
+                Err(e) => self.push(false, e, true),
+            }
+            return;
+        }
+        if text == "/metrics" {
+            match self.input_state.main_display() {
+                Ok((w, h)) => self.push(false, format!("Main display: {w}x{h}.",), false),
+                Err(e) => self.push(false, e, true),
+            }
+            return;
+        }
+        if let Some(rest) = text.strip_prefix("/drag ") {
+            let parts: Vec<&str> = rest.split_whitespace().collect();
+            if parts.len() >= 4 {
+                if let (Ok(x1), Ok(y1), Ok(x2), Ok(y2)) = (
+                    parts[0].parse::<i32>(),
+                    parts[1].parse::<i32>(),
+                    parts[2].parse::<i32>(),
+                    parts[3].parse::<i32>(),
+                ) {
+                    let steps = parts.get(4).and_then(|s| s.parse::<i32>().ok());
+                    match self.input_state.drag(x1, y1, x2, y2, steps) {
+                        Ok(m) => self.push(false, m, false),
+                        Err(e) => self.push(false, e, true),
+                    }
+                    return;
+                }
+            }
+            self.push(false, "Usage: /drag <x1> <y1> <x2> <y2> [steps]".to_string(), true);
+            return;
+        }
+        if let Some(rest) = text.strip_prefix("/draw ") {
+            let mut points = Vec::new();
+            let mut ok = true;
+            for token in rest.split_whitespace() {
+                let (x, y) = match token.split_once(',') {
+                    Some((a, b)) => match (a.parse::<i32>(), b.parse::<i32>()) {
+                        (Ok(x), Ok(y)) => (x, y),
+                        _ => {
+                            ok = false;
+                            break;
+                        }
+                    },
+                    None => {
+                        ok = false;
+                        break;
+                    }
+                };
+                points.push((x, y));
+            }
+            if ok && points.len() >= 2 {
+                match self.input_state.draw(points) {
+                    Ok(m) => self.push(false, m, false),
+                    Err(e) => self.push(false, e, true),
+                }
+                return;
+            }
+            self.push(false, "Usage: /draw <x1,y1> <x2,y2> ...".to_string(), true);
+            return;
+        }
         if self.busy {
             return;
         }
@@ -522,7 +595,7 @@ impl Jarvis {
 
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.label(
-                        RichText::new("Ctrl+Space talk · /move · /click · /key · /type · /run · ENTER send · ESC quits")
+                        RichText::new("Ctrl+Space talk · /screenshot · /drag · /draw · /move · /run · ENTER send · ESC quits")
                             .size(9.0)
                             .color(DIM)
                             .monospace(),

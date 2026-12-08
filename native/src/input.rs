@@ -131,6 +131,78 @@ impl InputState {
         })
     }
 
+    pub fn main_display(&self) -> Result<(i32, i32), String> {
+        self.with(|enigo| {
+            let (w, h) = enigo.main_display().map_err(|e| e.to_string())?;
+            Ok((w, h))
+        })
+    }
+
+    pub fn drag(
+        &self,
+        from_x: i32,
+        from_y: i32,
+        to_x: i32,
+        to_y: i32,
+        steps: Option<i32>,
+    ) -> Result<String, String> {
+        use enigo::{Button, Direction};
+        let steps = steps.unwrap_or(25).clamp(2, 200);
+        self.with(|enigo| {
+            enigo
+                .move_mouse(from_x, from_y, enigo::Coordinate::Abs)
+                .map_err(|e| e.to_string())?;
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            enigo
+                .button(Button::Left, Direction::Press)
+                .map_err(|e| e.to_string())?;
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            for i in 1..=steps {
+                let t = i as f32 / steps as f32;
+                let x = from_x + ((to_x - from_x) as f32 * t) as i32;
+                let y = from_y + ((to_y - from_y) as f32 * t) as i32;
+                enigo
+                    .move_mouse(x, y, enigo::Coordinate::Abs)
+                    .map_err(|e| e.to_string())?;
+                std::thread::sleep(std::time::Duration::from_millis(12));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            enigo
+                .button(Button::Left, Direction::Release)
+                .map_err(|e| e.to_string())?;
+            Ok(format!("Dragged ({from_x},{from_y}) -> ({to_x},{to_y})."))
+        })
+    }
+
+    pub fn draw(&self, points: Vec<(i32, i32)>) -> Result<String, String> {
+        use enigo::{Button, Direction};
+        if points.len() < 2 {
+            return Err("need at least 2 points".into());
+        }
+        self.with(|enigo| {
+            let (sx, sy) = points[0];
+            enigo
+                .move_mouse(sx, sy, enigo::Coordinate::Abs)
+                .map_err(|e| e.to_string())?;
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            enigo
+                .button(Button::Left, Direction::Press)
+                .map_err(|e| e.to_string())?;
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            for (x, y) in points.iter().skip(1) {
+                enigo
+                    .move_mouse(*x, *y, enigo::Coordinate::Abs)
+                    .map_err(|e| e.to_string())?;
+                std::thread::sleep(std::time::Duration::from_millis(12));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            enigo
+                .button(Button::Left, Direction::Release)
+                .map_err(|e| e.to_string())?;
+            Ok(format!("Drew a path through {} points.", points.len()))
+        })
+    }
+
     pub fn double_click(&self) -> Result<String, String> {
         use enigo::{Button, Direction};
         self.with(|enigo| {
