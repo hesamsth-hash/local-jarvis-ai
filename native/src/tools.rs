@@ -132,7 +132,7 @@ pub fn execute(name: &str, args: &Value, input: &Arc<InputState>) -> String {
         }
         "key_press" => input.key(s(args, "key")),
         "type_text" => input.type_text(s(args, "text")),
-        "run_command" => crate::shell::run(s(args, "command"), std::time::Duration::from_secs(30)).summary(),
+        "run_command" => Ok(crate::shell::run(s(args, "command"), std::time::Duration::from_secs(30)).summary()),
         "open" => crate::shell::open(s(args, "target")),
         "notify" => crate::shell::notify(s(args, "title"), s(args, "body")),
         "screenshot" => screen::capture()
