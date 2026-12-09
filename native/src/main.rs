@@ -52,6 +52,67 @@ const AMBER: Color32 = Color32::from_rgb(255, 178, 92);
 const MAX_TURNS: usize = 200;
 const COMPOSER_HEIGHT: f32 = 210.0;
 
+/// One turn as the model sees it: long replies are cut, so one screen check or
+/// log dump cannot fill the whole context window.
+const TURN_CHARS: usize = 2000;
+/// Total characters of older turns kept. The newest turns win.
+const HISTORY_CHARS: usize = 6000;
+/// How many dropped questions the note to the model recalls.
+const RECALL_LINES: usize = 5;
+/// How many earlier turns are looked at when building the history.
+const HISTORY_TURNS: usize = 40;
+
+/// Chat messages for the model, oldest first, kept under `HISTORY_CHARS`.
+///
+/// The transcript itself is never cut: only what the model is shown is. Turns
+/// that no longer fit become one short note naming the questions that fell out,
+/// so the brain still knows what the session is about.
+fn history_messages(turns: &[&Turn]) -> Vec<serde_json::Value> {
+    let mut kept: Vec<serde_json::Value> = Vec::new();
+    let mut used = 0;
+    let mut dropped: Vec<String> = Vec::new();
+
+    // Newest first, so the budget goes to what was said last.
+    for turn in turns.iter().rev() {
+        if turn.error {
+            continue;
+        }
+        let text = trim_chars(&turn.text, TURN_CHARS);
+        let cost = text.chars().count();
+        if used + cost > HISTORY_CHARS {
+            if turn.from_user {
+                dropped.push(trim_chars(&turn.text, 80));
+            }
+            continue;
+        }
+        used += cost;
+        let role = if turn.from_user { "user" } else { "assistant" };
+        kept.push(serde_json::json!({ "role": role, "content": text }));
+    }
+    kept.reverse();
+
+    if !dropped.is_empty() {
+        dropped.truncate(RECALL_LINES);
+        dropped.reverse();
+        let note = format!(
+            "Earlier in this conversation the user asked: {}",
+            dropped.join(" · ")
+        );
+        kept.insert(0, serde_json::json!({ "role": "user", "content": note }));
+    }
+    kept
+}
+
+/// Cut a string to `limit` characters, marking the cut.
+fn trim_chars(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(limit).collect();
+    out.push('…');
+    out
+}
+
 struct Jarvis {
     input: String,
     turns: Vec<Turn>,
@@ -174,17 +235,18 @@ impl Jarvis {
         self.busy = true;
         self.live.clear();
 
-        // Recent conversation history gives the brain multi-turn memory.
+        // Recent conversation history gives the brain multi-turn memory, trimmed
+        // to a size budget so a long session or a huge reply cannot overflow it.
         // Skip the turn we just pushed (current user line) — it is added below.
-        let mut history_msgs: Vec<serde_json::Value> = Vec::new();
-        let prior: Vec<&Turn> = self.turns.iter().rev().skip(1).take(10).collect();
-        for t in prior.into_iter().rev() {
-            if t.error {
-                continue;
-            }
-            let role = if t.from_user { "user" } else { "assistant" };
-            history_msgs.push(serde_json::json!({ "role": role, "content": t.text }));
-        }
+        let prior: Vec<&Turn> = self
+            .turns
+            .iter()
+            .rev()
+            .skip(1)
+            .take(HISTORY_TURNS)
+            .rev()
+            .collect();
+        let mut history_msgs = history_messages(&prior);
 
         let (url, model) = (self.brain.url.clone(), self.brain.model.clone());
         let tx = self.reply_tx.clone();
@@ -959,4 +1021,60 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| Ok(Box::new(Jarvis::new(cc)))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{history_messages, trim_chars, HISTORY_CHARS, RECALL_LINES, TURN_CHARS};
+    use store::Turn;
+
+    fn turn(from_user: bool, text: String) -> Turn {
+        Turn {
+            from_user,
+            text,
+            error: false,
+        }
+    }
+
+    #[test]
+    fn trims_long_text_and_marks_the_cut() {
+        assert_eq!(trim_chars("short", 10), "short");
+        let cut = trim_chars(&"a".repeat(TURN_CHARS + 50), TURN_CHARS);
+        assert_eq!(cut.chars().count(), TURN_CHARS + 1);
+        assert!(cut.ends_with('…'));
+    }
+
+    #[test]
+    fn history_keeps_the_newest_turns_and_notes_the_rest() {
+        // Five full turns of 2000 characters: 6000 fit, the other two don't.
+        let turns: Vec<Turn> = (1..=7)
+            .map(|n| turn(true, format!("{n}").repeat(2000)))
+            .collect();
+        let refs: Vec<&Turn> = turns.iter().collect();
+        let messages = history_messages(&refs);
+
+        // One note, then the three newest turns, oldest first.
+        assert_eq!(messages.len(), 1 + 3);
+        let note = messages[0]["content"].as_str().unwrap_or_default();
+        assert!(note.starts_with("Earlier in this conversation"));
+        assert!(!note.contains("5555"), "kept turns are not repeated in the note");
+        assert_eq!(messages[3]["content"].as_str().unwrap(), "7".repeat(2000));
+
+        let kept: usize = messages[1..]
+            .iter()
+            .map(|m| m["content"].as_str().unwrap_or_default().chars().count())
+            .sum();
+        assert!(kept <= HISTORY_CHARS);
+    }
+
+    #[test]
+    fn history_names_at_most_a_few_dropped_questions() {
+        let turns: Vec<Turn> = (1..=20)
+            .map(|n| turn(true, format!("question {n}").repeat(500)))
+            .collect();
+        let refs: Vec<&Turn> = turns.iter().collect();
+        let messages = history_messages(&refs);
+        let note = messages[0]["content"].as_str().unwrap_or_default();
+        assert_eq!(note.matches("question").count(), RECALL_LINES);
+    }
 }
