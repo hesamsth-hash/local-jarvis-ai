@@ -40,7 +40,7 @@ impl LlmConfig {
 }
 
 /// One tool call requested by the model.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct ToolCall {
     pub id: String,
     pub name: String,
@@ -49,7 +49,7 @@ pub struct ToolCall {
 
 /// Result of a single chat turn: either the final answer text, or a batch of
 /// tool calls the model wants executed before it answers.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub enum TurnResult {
     Final(String),
     ToolCalls(Vec<ToolCall>),
@@ -59,7 +59,7 @@ pub enum TurnResult {
 pub fn chat_turn(
     url: &str,
     model: &str,
-    messages: &serde_json::Value,
+    messages: &[serde_json::Value],
     tools: &serde_json::Value,
 ) -> Result<TurnResult, String> {
     // tool_choice "auto" nudges supporting models into actually emitting a
@@ -80,8 +80,13 @@ pub fn chat_turn(
         }
         Err(first) => {
             // Some local servers reject the tools field outright. Retry once
-            // without tools/tool_choice; if that also fails, keep the original
-            // error so the real cause isn't masked.
+            // without tools/tool_choice, but only when the server answered —
+            // a connection failure would just fail again.
+            let lower = first.to_ascii_lowercase();
+            let tools_rejected = lower.contains("tool") || lower.contains(" 400") || lower.contains(" 422");
+            if !tools_rejected {
+                return Err(first);
+            }
             let body_plain = serde_json::json!({
                 "model": model,
                 "stream": false,
@@ -99,7 +104,6 @@ pub fn chat_turn(
     }
 }
 
-/// Plain ask without tools (kept for callers that don't need them).
 fn parse_turn(raw: &str) -> Result<TurnResult, String> {
     let value: serde_json::Value = match serde_json::from_str(raw) {
         Ok(v) => v,

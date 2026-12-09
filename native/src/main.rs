@@ -183,17 +183,12 @@ impl Jarvis {
         let input = self.input_state.clone();
         std::thread::spawn(move || {
             let tools = tools::definitions();
-            let mut messages = serde_json::json!([
-                { "role": "system", "content": brain::SYSTEM },
-            ]);
-            let arr = messages.as_array_mut().unwrap();
-            for m in history_msgs {
-                arr.push(m);
-            }
-            arr.push(serde_json::json!({ "role": "user", "content": text }));
+            let mut messages = vec![serde_json::json!({ "role": "system", "content": brain::SYSTEM })];
+            messages.extend(history_msgs);
+            messages.push(serde_json::json!({ "role": "user", "content": text }));
 
             let mut final_answer: Result<String, String> = Err("The brain didn't answer.".to_string());
-            let mut last_tool_results: Vec<String> = Vec::new();
+            let mut last_result: Option<String> = None;
             for _ in 0..8 {
                 match brain::chat_turn(&url, &model, &messages, &tools) {
                     Ok(brain::TurnResult::Final(t)) => {
@@ -215,15 +210,15 @@ impl Jarvis {
                                 })
                             })
                             .collect();
-                        messages.as_array_mut().unwrap().push(serde_json::json!({
+                        messages.push(serde_json::json!({
                             "role": "assistant",
                             "content": null,
                             "tool_calls": assistant_calls,
                         }));
                         for call in &calls {
                             let result = tools::execute(&call.name, &call.arguments, &input);
-                            last_tool_results.push(result.clone());
-                            messages.as_array_mut().unwrap().push(serde_json::json!({
+                            last_result = Some(result.clone());
+                            messages.push(serde_json::json!({
                                 "role": "tool",
                                 "tool_call_id": call.id,
                                 "content": result,
@@ -236,8 +231,10 @@ impl Jarvis {
                     }
                 }
             }
-            if final_answer.is_err() && !last_tool_results.is_empty() {
-                final_answer = Ok(last_tool_results.join(" "));
+            if final_answer.is_err() {
+                if let Some(result) = last_result {
+                    final_answer = Ok(result);
+                }
             }
             let _ = tx.send(final_answer);
             ctx.request_repaint();

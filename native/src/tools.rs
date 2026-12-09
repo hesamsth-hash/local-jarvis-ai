@@ -91,83 +91,61 @@ fn truncate_result(s: String) -> String {
     }
 }
 
-pub fn execute(name: &str, args: &Value, input: &Arc<InputState>) -> String {
-    let get_i = |key: &str| args.get(key).and_then(|v| v.as_i64()).map(|n| n as i32);
-    let get_str = |key: &str| args.get(key).and_then(|v| v.as_str()).unwrap_or("").to_string();
+fn s<'a>(args: &'a Value, key: &str) -> &'a str {
+    args.get(key).and_then(|v| v.as_str()).unwrap_or("")
+}
 
+fn i(args: &Value, key: &str) -> i32 {
+    args.get(key).and_then(|v| v.as_i64()).unwrap_or(0) as i32
+}
+
+pub fn execute(name: &str, args: &Value, input: &Arc<InputState>) -> String {
     let out = match name {
         "mouse_move" => {
-            let x = get_i("x").unwrap_or(0);
-            let y = get_i("y").unwrap_or(0);
             let relative = args.get("relative").and_then(|v| v.as_bool()).unwrap_or(false);
-            input.move_mouse(x, y, relative).unwrap_or_else(|e| e)
+            input.move_mouse(i(args, "x"), i(args, "y"), relative)
         }
-        "mouse_click" => {
-            let button = get_str("button");
-            let button = if button.is_empty() { "left".to_string() } else { button };
-            let kind = get_str("kind");
-            let kind = if kind.is_empty() { "click".to_string() } else { kind };
-            input.click(&button, &kind).unwrap_or_else(|e| e)
-        }
-        "mouse_scroll" => {
-            let amount = get_i("amount").unwrap_or(0);
-            input.scroll(amount).unwrap_or_else(|e| e)
-        }
-        "mouse_double_click" => input.double_click().unwrap_or_else(|e| e),
+        "mouse_click" => input.click(
+            arg_or(args, "button", "left"),
+            arg_or(args, "kind", "click"),
+        ),
+        "mouse_scroll" => input.scroll(i(args, "amount")),
+        "mouse_double_click" => input.double_click(),
         "mouse_drag" => {
-            let x1 = get_i("from_x").unwrap_or(0);
-            let y1 = get_i("from_y").unwrap_or(0);
-            let x2 = get_i("to_x").unwrap_or(0);
-            let y2 = get_i("to_y").unwrap_or(0);
             let steps = args.get("steps").and_then(|v| v.as_i64()).map(|n| n as i32);
-            input.drag(x1, y1, x2, y2, steps).unwrap_or_else(|e| e)
+            input.drag(i(args, "from_x"), i(args, "from_y"), i(args, "to_x"), i(args, "to_y"), steps)
         }
         "mouse_draw" => {
-            let mut points = Vec::new();
-            if let Some(arr) = args.get("points").and_then(|v| v.as_array()) {
-                for p in arr {
-                    if let Some(pair) = p.as_array() {
-                        if pair.len() >= 2 {
-                            let x = pair[0].as_i64().unwrap_or(0) as i32;
-                            let y = pair[1].as_i64().unwrap_or(0) as i32;
-                            points.push((x, y));
-                        }
-                    }
-                }
-            }
-            input.draw(points).unwrap_or_else(|e| e)
+            let points = args
+                .get("points")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|p| {
+                            let pair = p.as_array()?;
+                            Some((pair.first()?.as_i64()? as i32, pair.get(1)?.as_i64()? as i32))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            input.draw(points)
         }
-        "key_press" => {
-            let key = get_str("key");
-            input.key(&key).unwrap_or_else(|e| e)
-        }
-        "type_text" => {
-            let text = get_str("text");
-            input.type_text(&text).unwrap_or_else(|e| e)
-        }
-        "run_command" => {
-            let cmd = get_str("command");
-            let out = crate::shell::run(&cmd, std::time::Duration::from_secs(30));
-            out.summary()
-        }
-        "open" => {
-            let target = get_str("target");
-            crate::shell::open(&target).unwrap_or_else(|e| e)
-        }
-        "notify" => {
-            let title = get_str("title");
-            let body = get_str("body");
-            crate::shell::notify(&title, &body).unwrap_or_else(|e| e)
-        }
-        "screenshot" => match screen::capture() {
-            Ok(shot) => format!("Screenshot saved: {} ({}x{}).", shot.path.display(), shot.width, shot.height),
-            Err(e) => e,
-        },
-        "screen_metrics" => match input.main_display() {
-            Ok((w, h)) => format!("Main display: {w}x{h}."),
-            Err(e) => e,
-        },
-        other => format!("Unknown tool: {other}"),
+        "key_press" => input.key(s(args, "key")),
+        "type_text" => input.type_text(s(args, "text")),
+        "run_command" => crate::shell::run(s(args, "command"), std::time::Duration::from_secs(30)).summary(),
+        "open" => crate::shell::open(s(args, "target")),
+        "notify" => crate::shell::notify(s(args, "title"), s(args, "body")),
+        "screenshot" => screen::capture()
+            .map(|shot| format!("Screenshot saved: {} ({}x{}).", shot.path.display(), shot.width, shot.height)),
+        "screen_metrics" => input
+            .main_display()
+            .map(|(w, h)| format!("Main display: {w}x{h}.")),
+        other => Ok(format!("Unknown tool: {other}")),
     };
-    truncate_result(out)
+    truncate_result(out.unwrap_or_else(|e| e))
+}
+
+fn arg_or<'a>(args: &'a Value, key: &str, default: &'a str) -> &'a str {
+    let v = s(args, key);
+    if v.is_empty() { default } else { v }
 }
