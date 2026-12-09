@@ -246,7 +246,7 @@ impl Jarvis {
             .take(HISTORY_TURNS)
             .rev()
             .collect();
-        let mut history_msgs = history_messages(&prior);
+        let history_msgs = history_messages(&prior);
 
         let (url, model) = (self.brain.url.clone(), self.brain.model.clone());
         let tx = self.reply_tx.clone();
