@@ -1026,7 +1026,7 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{history_messages, trim_chars, HISTORY_CHARS, RECALL_LINES, TURN_CHARS};
-    use store::Turn;
+    use crate::store::Turn;
 
     fn turn(from_user: bool, text: String) -> Turn {
         Turn {
@@ -1075,6 +1075,6 @@ mod tests {
         let refs: Vec<&Turn> = turns.iter().collect();
         let messages = history_messages(&refs);
         let note = messages[0]["content"].as_str().unwrap_or_default();
-        assert_eq!(note.matches("question").count(), RECALL_LINES);
+        assert_eq!(note.matches(" · ").count(), RECALL_LINES - 1);
     }
 }
