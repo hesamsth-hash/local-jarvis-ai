@@ -215,13 +215,38 @@ impl Jarvis {
                             "content": null,
                             "tool_calls": assistant_calls,
                         }));
+                        let mut pending_image: Option<String> = None;
                         for call in &calls {
-                            let result = tools::execute(&call.name, &call.arguments, &input);
+                            // `look` attaches the screen to the conversation so the
+                            // next turn can actually see it; normal tools return text.
+                            let result = if call.name == "look" {
+                                match screen::grab() {
+                                    Ok((png, _, _)) => {
+                                        pending_image = Some(format!(
+                                            "data:image/png;base64,{}",
+                                            tts::base64(&png)
+                                        ));
+                                        "Screenshot attached.".to_string()
+                                    }
+                                    Err(e) => e,
+                                }
+                            } else {
+                                tools::execute(&call.name, &call.arguments, &input)
+                            };
                             last_result = Some(result.clone());
                             messages.push(serde_json::json!({
                                 "role": "tool",
                                 "tool_call_id": call.id,
                                 "content": result,
+                            }));
+                        }
+                        if let Some(image) = pending_image {
+                            messages.push(serde_json::json!({
+                                "role": "user",
+                                "content": [
+                                    { "type": "text", "text": "Here is the current screen." },
+                                    { "type": "image_url", "image_url": { "url": image } },
+                                ],
                             }));
                         }
                     }

@@ -70,6 +70,10 @@ pub fn definitions() -> Value {
                 "title": { "type": "string" }, "body": { "type": "string" }
             }, "required": ["title"] } } },
         { "type": "function", "function": {
+            "name": "look",
+            "description": "Capture the screen and attach it so you can answer questions about what is visible.",
+            "parameters": { "type": "object", "properties": {} } } },
+        { "type": "function", "function": {
             "name": "screenshot",
             "description": "Capture the primary screen to ~/.jarvis/screenshot.png and report its dimensions.",
             "parameters": { "type": "object", "properties": {} } } },
