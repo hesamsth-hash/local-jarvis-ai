@@ -6,6 +6,8 @@
 //
 // Run it:  cargo run --release            (from this folder)
 // Talk:    hold Ctrl+Space, speak, let go
+// Wake:    /wake on — say the wake phrase, then the command (JARVIS_WAKE
+//          changes the phrase; it is "jarvis")
 // Brain:   JARVIS_LLM_URL / JARVIS_LLM_MODEL (defaults to Ollama)
 // Hearing: JARVIS_WHISPER_MODEL (defaults to %USERPROFILE%\.jarvis\models\
 //          ggml-base.en.bin), language JARVIS_WHISPER_LANG
@@ -33,8 +35,9 @@ mod store;
 mod sys;
 mod tts;
 
+use std::collections::VecDeque;
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, RichText, Sense, Stroke};
 
@@ -61,6 +64,22 @@ const HISTORY_CHARS: usize = 6000;
 const RECALL_LINES: usize = 5;
 /// How many earlier turns are looked at when building the history.
 const HISTORY_TURNS: usize = 40;
+
+/// How much sound the wake word keeps ready, so the phrase is not cut off.
+const WAKE_ROLL: f32 = 1.0;
+/// Microphone level that counts as someone speaking.
+const WAKE_LEVEL: f32 = 0.12;
+/// How long the command after the wake phrase may take.
+const WAKE_WINDOW: Duration = Duration::from_secs(4);
+
+/// What a line handed to the speech model is for.
+#[derive(Clone, Copy, PartialEq)]
+enum SttJob {
+    /// Push-to-talk: always a command.
+    Talk,
+    /// Wake mode: only a line with the wake phrase is a command.
+    Wake,
+}
 
 /// Chat messages for the model, oldest first, kept under `HISTORY_CHARS`.
 ///
@@ -103,6 +122,38 @@ fn history_messages(turns: &[&Turn]) -> Vec<serde_json::Value> {
     kept
 }
 
+/// Split a heard line at the wake phrase. The result is what follows the
+/// phrase — empty when the line was only the phrase — or None when the phrase
+/// is missing. The phrase must be a whole word, so "jarvis" does not match
+/// "jarvisos". The result is lower case: it is a command, not prose.
+fn wake_command(heard: &str, phrase: &str) -> Option<String> {
+    let heard = heard.to_lowercase();
+    let phrase = phrase.trim().to_lowercase();
+    if phrase.is_empty() {
+        return None;
+    }
+    let mut from = 0;
+    while let Some(at) = heard[from..].find(&phrase) {
+        let start = from + at;
+        let end = start + phrase.len();
+        let before_ok = heard[..start]
+            .chars()
+            .next_back()
+            .map_or(true, |c| !c.is_alphanumeric());
+        let after_ok = heard[end..]
+            .chars()
+            .next()
+            .map_or(true, |c| !c.is_alphanumeric());
+        if before_ok && after_ok {
+            // Skip the punctuation and spaces between the phrase and the order.
+            let rest = heard[end..].trim_start_matches(|c: char| !c.is_alphanumeric());
+            return Some(rest.trim().to_string());
+        }
+        from = end;
+    }
+    None
+}
+
 /// Cut a string to `limit` characters, marking the cut.
 fn trim_chars(text: &str, limit: usize) -> String {
     if text.chars().count() <= limit {
@@ -136,11 +187,22 @@ struct Jarvis {
     mic_error: Option<String>,
     mic_reported: bool,
     stt: stt::Transcriber,
+    /// What each line with the speech model is for, oldest first.
+    stt_jobs: VecDeque<SttJob>,
     speaker: tts::Speaker,
     speech_on: bool,
     listening: bool,
     transcribing: bool,
     busy: bool,
+    /// Wake word mode: the console watches the microphone while idle.
+    wake_on: bool,
+    wake_phrase: String,
+    /// When the current wake capture started, if one is running.
+    wake_from: Option<Instant>,
+    /// True while the short rolling buffer is open.
+    wake_rolling: bool,
+    /// A wake line is with the speech model right now.
+    wake_busy: bool,
     /// egui time at first frame, so the animation starts at zero.
     born: f64,
     /// Grab keyboard focus on the next frame (startup).
@@ -203,11 +265,21 @@ impl Jarvis {
             mic_error,
             mic_reported: false,
             stt: stt::Transcriber::new(),
+            stt_jobs: VecDeque::new(),
             speaker: tts::Speaker::new(),
             speech_on,
             listening: false,
             transcribing: false,
             busy: false,
+            wake_on: false,
+            wake_phrase: std::env::var("JARVIS_WAKE")
+                .ok()
+                .map(|phrase| phrase.trim().to_lowercase())
+                .filter(|phrase| !phrase.is_empty())
+                .unwrap_or_else(|| "jarvis".to_string()),
+            wake_from: None,
+            wake_rolling: false,
+            wake_busy: false,
             born: cc.egui_ctx.input(|i| i.time),
             want_focus: true,
         }
@@ -350,6 +422,38 @@ impl Jarvis {
         }
         self.input.clear();
 
+        if text == "/wake" || text.starts_with("/wake ") {
+            let on = match text[5..].trim().to_lowercase().as_str() {
+                "" => !self.wake_on,
+                "on" => true,
+                "off" => false,
+                _ => {
+                    self.push(false, "Usage: /wake on, /wake off".to_string(), true);
+                    return;
+                }
+            };
+            self.wake_on = on;
+            // Forget any capture in flight; the next idle frame starts clean.
+            self.wake_from = None;
+            self.wake_rolling = false;
+            self.wake_busy = false;
+            if !on {
+                // Close the microphone: an idle session should not record.
+                if let Some(mic) = &self.mic {
+                    mic.finish();
+                }
+            }
+            self.push(
+                false,
+                format!(
+                    "Wake word is {}. Phrase: \"{}\" — say it, then your order in one breath.",
+                    if on { "on" } else { "off" },
+                    self.wake_phrase
+                ),
+                false,
+            );
+            return;
+        }
         if text == "/clear" {
             self.turns.clear();
             store::save_history(&self.turns);
@@ -599,17 +703,48 @@ impl Jarvis {
             }
         }
         while let Some(result) = self.stt.poll() {
-            self.transcribing = false;
-            match result {
-                Ok(heard) => {
-                    if self.busy {
-                        self.push(false, format!("(still thinking, so I ignored: {heard})"), true);
-                    } else {
-                        self.ask(ctx, heard);
-                    }
-                }
-                Err(error) => self.push(false, error, true),
+            match self.stt_jobs.pop_front().unwrap_or(SttJob::Talk) {
+                SttJob::Talk => self.on_heard(ctx, result),
+                SttJob::Wake => self.on_wake(ctx, result),
             }
+        }
+    }
+
+    /// A push-to-talk line: always a command for the brain.
+    fn on_heard(&mut self, ctx: &egui::Context, result: Result<String, String>) {
+        self.transcribing = false;
+        match result {
+            Ok(heard) => {
+                if self.busy {
+                    self.push(false, format!("(still thinking, so I ignored: {heard})"), true);
+                } else {
+                    self.ask(ctx, heard);
+                }
+            }
+            Err(error) => self.push(false, error, true),
+        }
+    }
+
+    /// A line heard by wake mode. It counts only when the wake phrase is in it.
+    fn on_wake(&mut self, ctx: &egui::Context, result: Result<String, String>) {
+        self.wake_busy = false;
+        // A failed wake line is background noise, not an error to report.
+        let Ok(heard) = result else {
+            return;
+        };
+        let Some(command) = wake_command(&heard, &self.wake_phrase) else {
+            return;
+        };
+        if self.busy {
+            self.push(false, format!("(still thinking, so I ignored: {heard})"), true);
+        } else if command.is_empty() {
+            self.push(
+                false,
+                "Wake word heard. Say it again with your order in the same breath.".to_string(),
+                false,
+            );
+        } else {
+            self.ask(ctx, command);
         }
     }
 
@@ -620,6 +755,8 @@ impl Jarvis {
         if holding && !self.listening && !self.busy && !self.transcribing {
             // Barge-in: the talk key silences the answer that is being spoken.
             self.speaker.stop();
+            self.wake_from = None;
+            self.wake_rolling = false;
             if self.mic.is_some() {
                 if let Some(mic) = &self.mic {
                     mic.begin();
@@ -649,8 +786,61 @@ impl Jarvis {
                     );
                 } else if self.stt.submit(samples) {
                     self.transcribing = true;
+                    self.stt_jobs.push_back(SttJob::Talk);
                 } else {
                     self.push(false, "The speech worker stopped.".to_string(), true);
+                }
+            }
+        }
+    }
+
+    /// Watch for the wake phrase while the console is idle.
+    ///
+    /// A short rolling buffer is always ready, so the words just before the
+    /// trigger are not lost. When the level says someone spoke, the capture runs
+    /// for `WAKE_WINDOW` and goes to the speech model like any other line.
+    fn wake_tick(&mut self, ctx: &egui::Context) {
+        if !self.wake_on
+            || self.listening
+            || self.busy
+            || self.transcribing
+            || self.wake_busy
+        {
+            return;
+        }
+        let Some(level) = self.mic.as_ref().map(|mic| mic.level()) else {
+            return;
+        };
+
+        match self.wake_from {
+            None => {
+                if !self.wake_rolling {
+                    if let Some(mic) = &self.mic {
+                        mic.begin_wake(WAKE_ROLL);
+                    }
+                    self.wake_rolling = true;
+                }
+                if level > WAKE_LEVEL {
+                    if let Some(mic) = &self.mic {
+                        mic.begin();
+                    }
+                    self.wake_rolling = false;
+                    self.wake_from = Some(Instant::now());
+                }
+            }
+            Some(started) => {
+                if started.elapsed() >= WAKE_WINDOW {
+                    let samples = self.mic.as_ref().map(|mic| mic.finish());
+                    self.wake_from = None;
+                    if let Some(samples) = samples {
+                        if samples.len() >= audio::MIN_SAMPLES && self.stt.submit(samples) {
+                            self.stt_jobs.push_back(SttJob::Wake);
+                            self.wake_busy = true;
+                        }
+                    }
+                } else {
+                    // Keep the window closing on time even if nothing else moves.
+                    ctx.request_repaint_after(Duration::from_millis(50));
                 }
             }
         }
@@ -880,6 +1070,7 @@ impl eframe::App for Jarvis {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll(ctx);
         self.voice_keys(ctx);
+        self.wake_tick(ctx);
 
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1025,7 +1216,9 @@ fn main() -> eframe::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{history_messages, trim_chars, HISTORY_CHARS, RECALL_LINES, TURN_CHARS};
+    use super::{
+        history_messages, trim_chars, wake_command, HISTORY_CHARS, RECALL_LINES, TURN_CHARS,
+    };
     use crate::store::Turn;
 
     fn turn(from_user: bool, text: String) -> Turn {
@@ -1042,6 +1235,19 @@ mod tests {
         let cut = trim_chars(&"a".repeat(TURN_CHARS + 50), TURN_CHARS);
         assert_eq!(cut.chars().count(), TURN_CHARS + 1);
         assert!(cut.ends_with('…'));
+    }
+
+    #[test]
+    fn finds_the_wake_phrase_as_a_whole_word() {
+        assert_eq!(
+            wake_command("Jarvis, open Chrome", "jarvis"),
+            Some("open chrome".to_string())
+        );
+        assert_eq!(wake_command("jarvis", "jarvis"), Some(String::new()));
+        assert_eq!(wake_command("Hey Jarvis", "jarvis"), Some(String::new()));
+        assert_eq!(wake_command("jarvisos is a thing", "jarvis"), None);
+        assert_eq!(wake_command("nothing here", "jarvis"), None);
+        assert_eq!(wake_command("jarvis", ""), None);
     }
 
     #[test]

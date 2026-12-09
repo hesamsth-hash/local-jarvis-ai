@@ -20,6 +20,8 @@ struct Shared {
     buf: Vec<f32>,
     level: f32,
     recording: bool,
+    /// Rolling limit while the wake word watches; 0 keeps every sample.
+    cap: usize,
 }
 
 pub struct Mic {
@@ -106,6 +108,20 @@ impl Mic {
         let mut shared = lock(&self.shared);
         shared.buf.clear();
         shared.level = 0.0;
+        shared.cap = 0;
+        shared.recording = true;
+    }
+
+    /// Watch for the wake word: keep listening, but hold only the newest
+    /// `seconds` of sound, so an idle session does not grow a buffer.
+    pub fn begin_wake(&self, seconds: f32) {
+        let mut shared = lock(&self.shared);
+        if shared.recording {
+            return; // push-to-talk already owns the microphone
+        }
+        shared.buf.clear();
+        shared.level = 0.0;
+        shared.cap = (self.rate as f32 * seconds.max(0.1)) as usize;
         shared.recording = true;
     }
 
@@ -115,6 +131,7 @@ impl Mic {
             let mut shared = lock(&self.shared);
             shared.recording = false;
             shared.level = 0.0;
+            shared.cap = 0;
             std::mem::take(&mut shared.buf)
         };
         resample(&taken, self.rate)
@@ -157,6 +174,12 @@ fn feed(shared: &Arc<Mutex<Shared>>, samples: impl Iterator<Item = f32>, channel
             sum = 0.0;
             seen = 0;
         }
+    }
+
+    // A rolling window drops its oldest sound once it is a little over the cap.
+    if shared.cap > 0 && shared.buf.len() > shared.cap + shared.cap / 10 {
+        let excess = shared.buf.len() - shared.cap;
+        shared.buf.drain(..excess);
     }
 
     // Speech peaks around 0.05–0.2, so scale up and ease so the meter is readable.

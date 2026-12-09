@@ -63,7 +63,9 @@ impl Engine {
 }
 
 pub struct Speaker {
-    jobs: Option<Sender<String>>,
+    /// Each line carries the stop counter it was queued at, so a line that was
+    /// stopped while it waited is dropped instead of spoken late.
+    jobs: Option<Sender<(String, u64)>>,
     label: String,
 }
 
@@ -77,7 +79,7 @@ impl Speaker {
         };
 
         let label = engine.label();
-        let (jobs, job_rx) = channel::<String>();
+        let (jobs, job_rx) = channel::<(String, u64)>();
         thread::spawn(move || {
             // Load the voice now, while the console is still drawing, so even the
             // first answer skips the seconds the load costs.
@@ -89,13 +91,16 @@ impl Speaker {
                 } => Warm::start(exe, voice, *length_scale),
                 Engine::Sapi => None,
             };
-            while let Ok(text) = job_rx.recv() {
-                speak(&engine, &text, &mut warm);
+            while let Ok((text, queued_at)) = job_rx.recv() {
+                // A stop that landed while this line waited drops it unspoken.
+                if cancelled(queued_at) {
+                    eprintln!("speech: dropped a line that was stopped while it waited");
+                    continue;
+                }
+                speak(&engine, &text, queued_at, &mut warm);
             }
-            // Closing the window shouldn't leave a Piper process behind.
-            if let Some(process) = warm {
-                process.stop();
-            }
+            // Dropping the last warm process kills it: see `impl Drop for Warm`.
+            drop(warm);
         });
 
         Self {
@@ -114,7 +119,7 @@ impl Speaker {
     }
 
     /// Stop the answer that is being spoken now, and skip what follows it.
-    /// The next `say` speaks normally.
+    /// Queued lines from before the stop are dropped. The next `say` speaks.
     pub fn stop(&self) {
         // Bump first: a line that is still synthesising must not start playing.
         CANCEL.fetch_add(1, Ordering::SeqCst);
@@ -131,10 +136,15 @@ impl Speaker {
             return false;
         }
         match &self.jobs {
-            Some(jobs) => jobs.send(clean.to_string()).is_ok(),
+            Some(jobs) => enqueue(jobs, clean),
             None => false,
         }
     }
+}
+
+/// Queue one line, tagged with the stop counter of this moment.
+fn enqueue(jobs: &Sender<(String, u64)>, text: &str) -> bool {
+    jobs.send((text.to_string(), generation())).is_ok()
 }
 
 fn detect() -> Option<Engine> {
@@ -264,16 +274,14 @@ pub fn self_test() -> String {
     let mut warm: Option<Warm> = None;
     for (index, line) in lines.iter().enumerate() {
         let start = Instant::now();
-        speak(&engine, line, &mut warm);
+        speak(&engine, line, generation(), &mut warm);
         out.push_str(&format!(
             "\nline {}       {:.2}s",
             index + 1,
             start.elapsed().as_secs_f64()
         ));
     }
-    if let Some(process) = warm {
-        process.stop();
-    }
+    drop(warm);
     out.push_str("\n             line 1 pays the voice load, line 2 is the warm cost");
     out
 }
@@ -298,7 +306,7 @@ fn cancelled(gen: u64) -> bool {
     generation() != gen
 }
 
-fn speak(engine: &Engine, text: &str, warm: &mut Option<Warm>) {
+fn speak(engine: &Engine, text: &str, gen: u64, warm: &mut Option<Warm>) {
     // Spoken lines are prose, not markup: drop markdown noise and newlines.
     let line = text
         .replace(['*', '`', '#'], "")
@@ -308,7 +316,6 @@ fn speak(engine: &Engine, text: &str, warm: &mut Option<Warm>) {
         return;
     }
 
-    let gen = generation();
     match engine {
         Engine::Piper {
             exe,
@@ -428,7 +435,12 @@ impl Warm {
         played
     }
 
-    fn stop(mut self) {
+}
+
+/// Never leave a Piper process behind: dropping the warm process kills it, so a
+/// stopped or abandoned answer cannot keep a voice process alive.
+impl Drop for Warm {
+    fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -642,10 +654,9 @@ fn kill(pid: u32) {
     let mut command = Command::new("taskkill");
     command.args(["/F", "/PID", &pid.to_string()]);
     quiet(&mut command);
-    match command.output() {
-        Ok(output) if output.status.success() => {}
-        Ok(_) => eprintln!("speech: couldn't stop playback {pid}"),
-        Err(error) => eprintln!("speech: couldn't run taskkill ({error})"),
+    // A process that already finished is not an error: the sound is gone too.
+    if let Err(error) = command.output() {
+        eprintln!("speech: couldn't run taskkill ({error})");
     }
 }
 
@@ -725,6 +736,23 @@ fn base64_utf16(text: &str) -> String {
 mod tests {
     use super::{base64, cancelled, generation, CANCEL};
     use std::sync::atomic::Ordering;
+
+    #[test]
+    fn a_line_queued_before_a_stop_is_dropped() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        use super::enqueue;
+        assert!(enqueue(&tx, "first"));
+        // The user stops before the worker reaches the line.
+        super::CANCEL.fetch_add(1, Ordering::SeqCst);
+        assert!(enqueue(&tx, "second"));
+
+        let (first, first_gen) = rx.recv().unwrap();
+        let (second, second_gen) = rx.recv().unwrap();
+        assert_eq!(first, "first");
+        assert_eq!(second, "second");
+        assert!(super::cancelled(first_gen), "the queued line is stale");
+        assert!(!super::cancelled(second_gen), "the new line still speaks");
+    }
 
     #[test]
     fn stop_cancels_the_line_being_spoken() {
