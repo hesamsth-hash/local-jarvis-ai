@@ -556,6 +556,8 @@ impl Jarvis {
         let holding = ctx.input(|i| i.modifiers.ctrl && i.key_down(egui::Key::Space));
 
         if holding && !self.listening && !self.busy && !self.transcribing {
+            // Barge-in: the talk key silences the answer that is being spoken.
+            self.speaker.stop();
             if self.mic.is_some() {
                 if let Some(mic) = &self.mic {
                     mic.begin();

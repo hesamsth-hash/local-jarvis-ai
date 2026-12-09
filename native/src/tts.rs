@@ -26,7 +26,9 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
+use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -109,6 +111,17 @@ impl Speaker {
     /// What the readout shows, e.g. "piper · en_US-ljspeech-medium".
     pub fn label(&self) -> &str {
         &self.label
+    }
+
+    /// Stop the answer that is being spoken now, and skip what follows it.
+    /// The next `say` speaks normally.
+    pub fn stop(&self) {
+        // Bump first: a line that is still synthesising must not start playing.
+        CANCEL.fetch_add(1, Ordering::SeqCst);
+        let pid = playing_slot().lock().ok().and_then(|mut slot| slot.take());
+        if let Some(pid) = pid {
+            kill(pid);
+        }
     }
 
     /// Queue a line. Returns false when speech is unavailable on this platform.
@@ -273,6 +286,18 @@ fn length_scale() -> f32 {
         .unwrap_or(1.0)
 }
 
+/// Bumped by `Speaker::stop`. A line captures the value before it is spoken,
+/// so a stop in the middle of a reply ends that reply and nothing after it.
+static CANCEL: AtomicU64 = AtomicU64::new(0);
+
+fn generation() -> u64 {
+    CANCEL.load(Ordering::SeqCst)
+}
+
+fn cancelled(gen: u64) -> bool {
+    generation() != gen
+}
+
 fn speak(engine: &Engine, text: &str, warm: &mut Option<Warm>) {
     // Spoken lines are prose, not markup: drop markdown noise and newlines.
     let line = text
@@ -283,20 +308,30 @@ fn speak(engine: &Engine, text: &str, warm: &mut Option<Warm>) {
         return;
     }
 
+    let gen = generation();
     match engine {
         Engine::Piper {
             exe,
             voice,
             length_scale,
         } => {
-            if !speak_warm(exe, voice, *length_scale, line, warm) {
-                eprintln!("speech: warm Piper unavailable, synthesizing one-shot");
-                if !speak_piper(exe, voice, *length_scale, line) {
-                    speak_sapi(line);
-                }
+            if speak_warm(exe, voice, *length_scale, line, warm, gen) {
+                return;
+            }
+            if cancelled(gen) {
+                eprintln!("speech: stopped before the one-shot Piper");
+                return;
+            }
+            eprintln!("speech: warm Piper unavailable, synthesizing one-shot");
+            if !speak_piper(exe, voice, *length_scale, line) && !cancelled(gen) {
+                speak_sapi(line);
             }
         }
-        Engine::Sapi => speak_sapi(line),
+        Engine::Sapi => {
+            if !cancelled(gen) {
+                speak_sapi(line);
+            }
+        }
     }
 }
 
@@ -362,7 +397,8 @@ impl Warm {
     }
 
     /// One line in, one played wav out. False means the process is unusable.
-    fn say(&mut self, text: &str) -> bool {
+    /// True is also returned when the line was stopped on purpose.
+    fn say(&mut self, text: &str, gen: u64) -> bool {
         self.seq += 1;
         let wav = std::env::temp_dir().join(format!(
             "jarvis-speech-{}-{}.wav",
@@ -382,6 +418,11 @@ impl Warm {
 
         // The wav says for itself when it is finished: see wait_for_wav.
         let ok = wait_for_wav(&wav, &mut self.child);
+        // A stop while the wav was still being written: drop it unplayed.
+        if cancelled(gen) {
+            let _ = std::fs::remove_file(&wav);
+            return true;
+        }
         let played = ok && play(&wav);
         let _ = std::fs::remove_file(&wav);
         played
@@ -401,16 +442,22 @@ fn speak_warm(
     length_scale: f32,
     text: &str,
     warm: &mut Option<Warm>,
+    gen: u64,
 ) -> bool {
     if warm.is_none() {
         *warm = Warm::start(exe, voice, length_scale);
     }
-    if warm.as_mut().is_some_and(|process| process.say(text)) {
+    if warm.as_mut().is_some_and(|process| process.say(text, gen)) {
+        return true;
+    }
+    // A stop killed the process on purpose: don't start it again for this line.
+    if cancelled(gen) {
+        *warm = None;
         return true;
     }
     // Died or wedged: one fresh process, then let the caller fall back.
     *warm = Warm::start(exe, voice, length_scale);
-    let ok = warm.as_mut().is_some_and(|process| process.say(text));
+    let ok = warm.as_mut().is_some_and(|process| process.say(text, gen));
     if !ok {
         *warm = None;
     }
@@ -584,6 +631,24 @@ fn speak_sapi(text: &str) {
     powershell(&script);
 }
 
+/// The PowerShell process playing right now, so a stop can kill it.
+fn playing_slot() -> &'static Mutex<Option<u32>> {
+    static SLOT: OnceLock<Mutex<Option<u32>>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(None))
+}
+
+/// End one process and everything it started, sound included.
+fn kill(pid: u32) {
+    let mut command = Command::new("taskkill");
+    command.args(["/F", "/PID", &pid.to_string()]);
+    quiet(&mut command);
+    match command.output() {
+        Ok(output) if output.status.success() => {}
+        Ok(_) => eprintln!("speech: couldn't stop playback {pid}"),
+        Err(error) => eprintln!("speech: couldn't run taskkill ({error})"),
+    }
+}
+
 /// Run a script through PowerShell. -EncodedCommand (UTF-16LE base64) means
 /// quotes and apostrophes in the text can never break out of the command line.
 fn powershell(script: &str) -> bool {
@@ -601,7 +666,27 @@ fn powershell(script: &str) -> bool {
         .stderr(Stdio::piped());
     quiet(&mut command);
 
-    match command.output() {
+    let child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            eprintln!("speech: couldn't start PowerShell: {error}");
+            return false;
+        }
+    };
+
+    // Publish the process while it plays, so `Speaker::stop` can end it.
+    let pid = child.id();
+    if let Ok(mut slot) = playing_slot().lock() {
+        *slot = Some(pid);
+    }
+    let output = child.wait_with_output();
+    if let Ok(mut slot) = playing_slot().lock() {
+        if *slot == Some(pid) {
+            *slot = None;
+        }
+    }
+
+    match output {
         Ok(output) => {
             let noise = String::from_utf8_lossy(&output.stderr);
             let noise = noise.trim();
@@ -611,7 +696,7 @@ fn powershell(script: &str) -> bool {
             output.status.success()
         }
         Err(error) => {
-            eprintln!("speech: couldn't start PowerShell: {error}");
+            eprintln!("speech: PowerShell gave no result: {error}");
             false
         }
     }
@@ -638,7 +723,17 @@ fn base64_utf16(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::base64;
+    use super::{base64, cancelled, generation, CANCEL};
+    use std::sync::atomic::Ordering;
+
+    #[test]
+    fn stop_cancels_the_line_being_spoken() {
+        let gen = generation();
+        assert!(!cancelled(gen));
+        CANCEL.fetch_add(1, Ordering::SeqCst);
+        assert!(cancelled(gen));
+        assert!(!cancelled(generation()));
+    }
 
     #[test]
     fn encodes_base64_with_padding() {
