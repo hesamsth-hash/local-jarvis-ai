@@ -292,10 +292,10 @@ fn http_sse(url: &str, body: &str, on_event: &mut dyn FnMut(&str)) -> Result<Sse
         if n == 0 {
             break;
         }
+        let mut decoded = Vec::new();
         let bytes: &[u8] = if let Some(decoder) = decoder.as_mut() {
-            let mut out = Vec::new();
-            decoder.feed(&tmp[..n], &mut out);
-            &out
+            decoder.feed(&tmp[..n], &mut decoded);
+            &decoded
         } else {
             &tmp[..n]
         };
@@ -481,6 +481,52 @@ fn parse_turn(raw: &str) -> Result<TurnResult, String> {
     }
 
     Err(format!("Reply had no text in it: {}", truncate(raw, 220)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_final_text() {
+        let raw = r#"{"choices":[{"message":{"role":"assistant","content":"hello"}}]}"#;
+        match parse_turn(raw).unwrap() {
+            TurnResult::Final(text) => assert_eq!(text, "hello"),
+            _ => panic!("expected a final answer"),
+        }
+    }
+
+    #[test]
+    fn parses_tool_calls_with_string_arguments() {
+        let raw = r#"{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"mouse_move","arguments":"{\"x\":10,\"y\":20}"}}]}}]}"#;
+        match parse_turn(raw).unwrap() {
+            TurnResult::ToolCalls(calls) => {
+                assert_eq!(calls.len(), 1);
+                assert_eq!(calls[0].id, "c1");
+                assert_eq!(calls[0].name, "mouse_move");
+                assert_eq!(calls[0].arguments.get("x").and_then(|v| v.as_i64()), Some(10));
+            }
+            _ => panic!("expected tool calls"),
+        }
+    }
+
+    #[test]
+    fn decodes_a_chunked_body() {
+        let mut decoder = Chunked::new();
+        let mut out = Vec::new();
+        decoder.feed(b"5\r\nhello\r\n0\r\n\r\n", &mut out);
+        assert_eq!(out, b"hello");
+    }
+
+    #[test]
+    fn dispatches_sse_data_lines() {
+        let mut line = Vec::new();
+        let mut seen = Vec::new();
+        let mut on_event = |data: &str| seen.push(data.to_string());
+        let done = feed_lines(b"data: {\"a\":1}\n\ndata: [DONE]\n", &mut line, &mut on_event);
+        assert!(done);
+        assert_eq!(seen, vec!["{\"a\":1}".to_string()]);
+    }
 }
 
 fn truncate(text: &str, max: usize) -> String {

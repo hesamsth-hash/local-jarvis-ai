@@ -91,6 +91,9 @@ jobs:
             echo "::error title=cargo::cargo check produced no log file"
           fi
 
+      - name: Run unit tests
+        run: cargo test --release --target x86_64-pc-windows-msvc
+
       - name: Build native exe
         run: cargo build --release --target x86_64-pc-windows-msvc
 
