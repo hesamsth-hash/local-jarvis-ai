@@ -62,6 +62,10 @@ struct Jarvis {
     /// Results of /run, which are shown but never spoken.
     local_rx: Receiver<Result<String, String>>,
     local_tx: Sender<Result<String, String>>,
+    /// Live text streamed from the model before the final reply arrives.
+    stream_rx: Receiver<String>,
+    stream_tx: Sender<String>,
+    live: String,
     /// OS input simulation (mouse, keyboard), ported from the Tauri commands.
     input_state: std::sync::Arc<input::InputState>,
     brain: brain::LlmConfig,
@@ -90,6 +94,7 @@ impl Jarvis {
         sys::spawn(stats_tx);
         let (reply_tx, reply_rx) = channel();
         let (local_tx, local_rx) = channel();
+        let (stream_tx, stream_rx) = channel();
 
         // A missing or busy microphone is not fatal: typing still works, and
         // the reason is shown rather than swallowed.
@@ -127,6 +132,9 @@ impl Jarvis {
             reply_tx,
             local_rx,
             local_tx,
+            stream_rx,
+            stream_tx,
+            live: String::new(),
             input_state: std::sync::Arc::new(input::InputState::new()),
             brain,
             settings,
@@ -164,6 +172,7 @@ impl Jarvis {
     fn ask(&mut self, ctx: &egui::Context, text: String) {
         self.push(true, text.clone(), false);
         self.busy = true;
+        self.live.clear();
 
         // Recent conversation history gives the brain multi-turn memory.
         // Skip the turn we just pushed (current user line) — it is added below.
@@ -179,10 +188,16 @@ impl Jarvis {
 
         let (url, model) = (self.brain.url.clone(), self.brain.model.clone());
         let tx = self.reply_tx.clone();
+        let stream_tx = self.stream_tx.clone();
         let ctx = ctx.clone();
         let input = self.input_state.clone();
         std::thread::spawn(move || {
             let tools = tools::definitions();
+            let stream_ctx = ctx.clone();
+            let mut sink = move |delta: &str| {
+                let _ = stream_tx.send(delta.to_string());
+                stream_ctx.request_repaint();
+            };
             let mut messages = vec![serde_json::json!({ "role": "system", "content": brain::SYSTEM })];
             messages.extend(history_msgs);
             messages.push(serde_json::json!({ "role": "user", "content": text }));
@@ -190,7 +205,7 @@ impl Jarvis {
             let mut final_answer: Result<String, String> = Err("The brain didn't answer.".to_string());
             let mut last_result: Option<String> = None;
             for _ in 0..8 {
-                match brain::chat_turn(&url, &model, &messages, &tools) {
+                match brain::chat_turn_stream(&url, &model, &messages, &tools, &mut sink) {
                     Ok(brain::TurnResult::Final(t)) => {
                         final_answer = Ok(t);
                         break;
@@ -498,8 +513,12 @@ impl Jarvis {
         while let Ok(stats) = self.stats_rx.try_recv() {
             self.stats = stats;
         }
+        while let Ok(chunk) = self.stream_rx.try_recv() {
+            self.live.push_str(&chunk);
+        }
         while let Ok(reply) = self.reply_rx.try_recv() {
             self.busy = false;
+            self.live.clear();
             match reply {
                 Ok(text) => {
                     if self.speech_on {
@@ -743,6 +762,11 @@ impl Jarvis {
                             };
                             ui.label(RichText::new(who).size(9.0).color(color).monospace());
                             ui.label(RichText::new(&turn.text).size(13.0).color(TEXT));
+                            ui.add_space(6.0);
+                        }
+                        if !self.live.is_empty() {
+                            ui.label(RichText::new("JARVIS").size(9.0).color(CYAN).monospace());
+                            ui.label(RichText::new(&self.live).size(13.0).color(TEXT));
                             ui.add_space(6.0);
                         }
                         if self.busy || self.transcribing {

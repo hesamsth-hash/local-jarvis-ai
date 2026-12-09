@@ -6,6 +6,7 @@
 // /v1/chat/completions shape that Ollama, llama.cpp, KoboldCpp and LM Studio
 // all serve locally. No network library, no async runtime.
 
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
@@ -100,6 +101,288 @@ pub fn chat_turn(
                     parse_turn(&text)
                 }
                 Err(_) => Err(first),
+            }
+        }
+    }
+}
+
+/// Stream a chat turn. Text deltas go to `sink`; the finished turn is
+/// returned when the stream ends. Falls back to the plain path when the server
+/// does not support streaming or rejects the tools field.
+pub fn chat_turn_stream(
+    url: &str,
+    model: &str,
+    messages: &[serde_json::Value],
+    tools: &serde_json::Value,
+    sink: &mut dyn FnMut(&str),
+) -> Result<TurnResult, String> {
+    let body = serde_json::json!({
+        "model": model,
+        "stream": true,
+        "messages": messages,
+        "tools": tools,
+        "tool_choice": "auto",
+    })
+    .to_string();
+
+    let mut content = String::new();
+    let mut calls: BTreeMap<i64, (String, String, String)> = BTreeMap::new();
+    let mut failure: Option<String> = None;
+
+    let outcome = http_sse(url, &body, &mut |data| {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(data) else {
+            return;
+        };
+        if let Some(error) = value.get("error") {
+            let message = error
+                .get("message")
+                .and_then(|m| m.as_str())
+                .unwrap_or("unknown error");
+            failure = Some(format!("The brain refused: {message}"));
+            return;
+        }
+        let Some(delta) = value
+            .get("choices")
+            .and_then(|c| c.get(0))
+            .and_then(|c| c.get("delta").or_else(|| c.get("message")))
+        else {
+            return;
+        };
+        if let Some(text) = delta.get("content").and_then(|c| c.as_str()) {
+            if !text.is_empty() {
+                content.push_str(text);
+                sink(text);
+            }
+        }
+        if let Some(list) = delta.get("tool_calls").and_then(|t| t.as_array()) {
+            for call in list {
+                let index = call.get("index").and_then(|v| v.as_i64()).unwrap_or(0);
+                let entry = calls.entry(index).or_default();
+                if let Some(id) = call.get("id").and_then(|v| v.as_str()) {
+                    if !id.is_empty() {
+                        entry.0 = id.to_string();
+                    }
+                }
+                if let Some(function) = call.get("function") {
+                    if let Some(name) = function.get("name").and_then(|v| v.as_str()) {
+                        if !name.is_empty() {
+                            entry.1 = name.to_string();
+                        }
+                    }
+                    if let Some(args) = function.get("arguments").and_then(|v| v.as_str()) {
+                        entry.2.push_str(args);
+                    }
+                }
+            }
+        }
+    });
+
+    match outcome {
+        Ok(SseOutcome::Plain(bytes)) => return parse_turn(&String::from_utf8_lossy(&bytes)),
+        Ok(SseOutcome::Streamed) => {}
+        Err(error) => {
+            let lower = error.to_ascii_lowercase();
+            if lower.contains("tool") || lower.contains(" 400") || lower.contains(" 422") {
+                return chat_turn(url, model, messages, tools);
+            }
+            return Err(error);
+        }
+    }
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    if !calls.is_empty() {
+        let mut out = Vec::new();
+        for (_, (id, name, arguments)) in calls {
+            let parsed = serde_json::from_str(&arguments).unwrap_or_else(|_| serde_json::json!({}));
+            out.push(ToolCall {
+                id,
+                name,
+                arguments: parsed,
+            });
+        }
+        return Ok(TurnResult::ToolCalls(out));
+    }
+    Ok(TurnResult::Final(content.trim().to_string()))
+}
+
+enum SseOutcome {
+    Streamed,
+    Plain(Vec<u8>),
+}
+
+/// POST with `Accept: text/event-stream`. Calls `on_event` for each `data:`
+/// line. Returns `Plain` when the server sent ordinary JSON instead.
+fn http_sse(url: &str, body: &str, on_event: &mut dyn FnMut(&str)) -> Result<SseOutcome, String> {
+    let rest = url
+        .strip_prefix("http://")
+        .ok_or_else(|| "Only http:// endpoints are supported — point JARVIS at a local brain.".to_string())?;
+    let (authority, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    let addr = if authority.contains(':') {
+        authority.to_string()
+    } else {
+        format!("{authority}:80")
+    };
+    let mut stream = TcpStream::connect(&addr)
+        .map_err(|e| format!("Can't reach {addr} — is the local brain running? ({e})"))?;
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(300)));
+
+    let request = format!(
+        "POST {path} HTTP/1.1\r\nHost: {authority}\r\nContent-Type: application/json\r\n\
+         Accept: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|e| format!("Couldn't send the request: {e}"))?;
+
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 8192];
+    let header_end = loop {
+        let n = stream
+            .read(&mut tmp)
+            .map_err(|e| format!("The brain stopped replying: {e}"))?;
+        if n == 0 {
+            return Err("The brain closed the connection without an answer.".to_string());
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(i) = find(&buf, b"\r\n\r\n") {
+            break i;
+        }
+    };
+
+    let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+    let status_line = head.lines().next().unwrap_or_default().to_string();
+    let lower = head.to_ascii_lowercase();
+    let mut body_rest = buf[header_end + 4..].to_vec();
+
+    if !status_line.contains(" 200") {
+        let _ = stream.read_to_end(&mut body_rest);
+        return Err(format!(
+            "{status_line}: {}",
+            truncate(&String::from_utf8_lossy(&body_rest), 220)
+        ));
+    }
+    if !lower.contains("text/event-stream") {
+        stream
+            .read_to_end(&mut body_rest)
+            .map_err(|e| format!("The brain stopped replying: {e}"))?;
+        if lower.contains("transfer-encoding: chunked") {
+            body_rest = dechunk(&body_rest);
+        }
+        return Ok(SseOutcome::Plain(body_rest));
+    }
+
+    let mut decoder = if lower.contains("transfer-encoding: chunked") {
+        Some(Chunked::new())
+    } else {
+        None
+    };
+    let mut line: Vec<u8> = Vec::new();
+    let mut done = feed_lines(&body_rest, &mut line, on_event);
+
+    while !done {
+        let n = stream
+            .read(&mut tmp)
+            .map_err(|e| format!("The brain stopped replying: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        let bytes: &[u8] = if let Some(decoder) = decoder.as_mut() {
+            let mut out = Vec::new();
+            decoder.feed(&tmp[..n], &mut out);
+            &out
+        } else {
+            &tmp[..n]
+        };
+        done = feed_lines(bytes, &mut line, on_event);
+    }
+    Ok(SseOutcome::Streamed)
+}
+
+/// Append bytes to the SSE line buffer and dispatch complete `data:` lines.
+/// Returns true when `[DONE]` is seen.
+fn feed_lines(bytes: &[u8], line: &mut Vec<u8>, on_event: &mut dyn FnMut(&str)) -> bool {
+    line.extend_from_slice(bytes);
+    while let Some(pos) = line.iter().position(|&b| b == b'\n') {
+        let raw: Vec<u8> = line.drain(..=pos).collect();
+        let text = String::from_utf8_lossy(&raw);
+        let text = text.trim_end_matches(|c| c == '\r' || c == '\n');
+        if let Some(data) = text.strip_prefix("data:") {
+            let data = data.trim();
+            if data == "[DONE]" {
+                return true;
+            }
+            on_event(data);
+        }
+    }
+    false
+}
+
+/// Incremental HTTP chunked-transfer decoder.
+struct Chunked {
+    remaining: usize,
+    line: Vec<u8>,
+    phase: u8,
+    skip: usize,
+    done: bool,
+}
+
+impl Chunked {
+    fn new() -> Self {
+        Self {
+            remaining: 0,
+            line: Vec::new(),
+            phase: 0,
+            skip: 0,
+            done: false,
+        }
+    }
+
+    fn feed(&mut self, data: &[u8], out: &mut Vec<u8>) {
+        let mut i = 0;
+        while i < data.len() && !self.done {
+            match self.phase {
+                0 => {
+                    let b = data[i];
+                    i += 1;
+                    if b == b'\n' {
+                        let text = String::from_utf8_lossy(&self.line).trim().to_string();
+                        self.line.clear();
+                        let hex = text.split(';').next().unwrap_or("0").trim();
+                        let size = usize::from_str_radix(hex, 16).unwrap_or(0);
+                        if size == 0 {
+                            self.done = true;
+                        } else {
+                            self.remaining = size;
+                            self.phase = 1;
+                        }
+                    } else if b != b'\r' {
+                        self.line.push(b);
+                    }
+                }
+                1 => {
+                    let take = self.remaining.min(data.len() - i);
+                    out.extend_from_slice(&data[i..i + take]);
+                    i += take;
+                    self.remaining -= take;
+                    if self.remaining == 0 {
+                        self.phase = 2;
+                        self.skip = 2;
+                    }
+                }
+                _ => {
+                    let take = self.skip.min(data.len() - i);
+                    i += take;
+                    self.skip -= take;
+                    if self.skip == 0 {
+                        self.phase = 0;
+                    }
+                }
             }
         }
     }
