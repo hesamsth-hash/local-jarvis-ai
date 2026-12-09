@@ -1,7 +1,8 @@
 // Screen capture and display metrics, ported from the Tauri commands.
 // `desktop_picture` grabbed a PNG of the primary screen and returned it as a
 // data URI; here we save the PNG under ~/.jarvis and report the path, so the
-// transcript doesn't carry a multi-megabyte string.
+// transcript doesn't carry a multi-megabyte string. The raw PNG is also
+// returned by `grab` for the vision path.
 
 use std::fs;
 use std::path::PathBuf;
@@ -15,7 +16,8 @@ pub struct Shot {
     pub height: u32,
 }
 
-pub fn capture() -> Result<Shot, String> {
+/// Capture the primary screen as PNG bytes and its pixel size.
+pub fn grab() -> Result<(Vec<u8>, u32, u32), String> {
     let screens = screenshots::Screen::all().map_err(|e| format!("screen enumerate failed: {e}"))?;
     let screen = screens.first().ok_or_else(|| "no screen found".to_string())?;
     let shot = screen.capture().map_err(|e| format!("capture failed: {e}"))?;
@@ -26,6 +28,12 @@ pub fn capture() -> Result<Shot, String> {
         .write_image(shot.as_raw(), w, h, ColorType::Rgba8)
         .map_err(|e| format!("png encode failed: {e}"))?;
 
+    Ok((png, w, h))
+}
+
+pub fn capture() -> Result<Shot, String> {
+    let (png, width, height) = grab()?;
+
     let dir = crate::store::folder();
     let _ = fs::create_dir_all(&dir);
     let path = dir.join("screenshot.png");
@@ -33,8 +41,7 @@ pub fn capture() -> Result<Shot, String> {
 
     Ok(Shot {
         path,
-        width: w,
-        height: h,
+        width,
+        height,
     })
 }
-

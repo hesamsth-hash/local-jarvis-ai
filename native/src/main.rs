@@ -384,6 +384,29 @@ impl Jarvis {
             }
             return;
         }
+        if text == "/look" || text.starts_with("/look ") {
+            let question = text.strip_prefix("/look").unwrap_or("").trim().to_string();
+            let question = if question.is_empty() {
+                "Describe what is on screen.".to_string()
+            } else {
+                question
+            };
+            self.push(true, format!("/look {question}"), false);
+            self.busy = true;
+            let (url, model) = (self.brain.url.clone(), self.brain.model.clone());
+            let tx = self.reply_tx.clone();
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let result = (|| {
+                    let (png, _, _) = screen::grab()?;
+                    let uri = format!("data:image/png;base64,{}", tts::base64(&png));
+                    brain::ask_image(&url, &model, &question, &uri)
+                })();
+                let _ = tx.send(result);
+                ctx.request_repaint();
+            });
+            return;
+        }
         if text == "/metrics" {
             match self.input_state.main_display() {
                 Ok((w, h)) => self.push(false, format!("Main display: {w}x{h}.",), false),
@@ -665,7 +688,7 @@ impl Jarvis {
 
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.label(
-                        RichText::new("Ctrl+Space talk · /screenshot · /drag · /draw · /move · /run · ENTER send · ESC quits")
+                        RichText::new("Ctrl+Space talk · /look · /screenshot · /drag · /draw · /move · /run · ENTER send · ESC quits")
                             .size(9.0)
                             .color(DIM)
                             .monospace(),

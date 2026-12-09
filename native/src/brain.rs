@@ -104,6 +104,32 @@ pub fn chat_turn(
     }
 }
 
+/// Ask a vision-capable model about an image. `image` is a data URI
+/// (`data:image/png;base64,...`). Blocking — worker thread.
+pub fn ask_image(url: &str, model: &str, prompt: &str, image: &str) -> Result<String, String> {
+    let body = serde_json::json!({
+        "model": model,
+        "stream": false,
+        "messages": [
+            { "role": "system", "content": SYSTEM },
+            { "role": "user", "content": [
+                { "type": "text", "text": prompt },
+                { "type": "image_url", "image_url": { "url": image } },
+            ] },
+        ],
+    })
+    .to_string();
+
+    let payload = http_post(url, &body)?;
+    let text = String::from_utf8_lossy(&payload);
+    match parse_turn(&text)? {
+        TurnResult::Final(t) => Ok(t),
+        TurnResult::ToolCalls(_) => {
+            Err("The brain tried to call a tool for an image question.".to_string())
+        }
+    }
+}
+
 fn parse_turn(raw: &str) -> Result<TurnResult, String> {
     let value: serde_json::Value = match serde_json::from_str(raw) {
         Ok(v) => v,
