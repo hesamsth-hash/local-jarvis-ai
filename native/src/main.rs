@@ -1006,31 +1006,12 @@ impl Jarvis {
                 ui.add_space(12.0);
                 section_label(ui, "BRAIN");
                 ui.add_space(4.0);
-                ui.label(RichText::new("URL").size(8.5).color(DIM).monospace());
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.brain_url_input)
-                        .hint_text("http://127.0.0.1:5001/v1/chat/completions")
-                        .desired_width(f32::INFINITY)
-                        .text_color(TEXT)
-                        .font(egui::FontId::monospace(10.0)),
-                );
-                ui.label(RichText::new("MODEL").size(8.5).color(DIM).monospace());
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.brain_model_input)
-                        .hint_text("model name")
-                        .desired_width(f32::INFINITY)
-                        .text_color(TEXT)
-                        .font(egui::FontId::monospace(10.0)),
-                );
-                ui.label(RichText::new("KEY (optional)").size(8.5).color(DIM).monospace());
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.brain_key_input)
-                        .hint_text("bearer token")
-                        .password(true)
-                        .desired_width(f32::INFINITY)
-                        .text_color(TEXT)
-                        .font(egui::FontId::monospace(10.0)),
-                );
+                field_label(ui, "URL");
+                brain_field(ui, &mut self.brain_url_input, "http://127.0.0.1:5001/v1/chat/completions", false);
+                field_label(ui, "MODEL");
+                brain_field(ui, &mut self.brain_model_input, "model name", false);
+                field_label(ui, "KEY (optional)");
+                brain_field(ui, &mut self.brain_key_input, "bearer token", true);
                 ui.add_space(4.0);
                 if ui.button("Save brain").clicked() {
                     save_brain = true;
@@ -1058,16 +1039,14 @@ impl Jarvis {
     fn apply_brain(&mut self) {
         let env = brain::LlmConfig::from_env();
         let clean = |text: &str| {
-            let trimmed = text.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                Some(trimmed.to_string())
-            }
+            let text = text.trim();
+            (!text.is_empty()).then(|| text.to_string())
         };
-        let url = clean(&self.brain_url_input);
-        let model = clean(&self.brain_model_input);
-        let key = clean(&self.brain_key_input);
+        let (url, model, key) = (
+            clean(&self.brain_url_input),
+            clean(&self.brain_model_input),
+            clean(&self.brain_key_input),
+        );
 
         self.brain.url = url.clone().unwrap_or(env.url);
         self.brain.model = model.clone().unwrap_or(env.model);
@@ -1081,9 +1060,6 @@ impl Jarvis {
         self.brain_url_input = self.brain.url.clone();
         self.brain_model_input = self.brain.model.clone();
         self.brain_key_input = self.brain.key.clone().unwrap_or_default();
-
-        let line = format!("Brain set to {}.", self.brain.display());
-        self.push(false, line, false);
     }
 
     /// Returns true when the user pressed ENTER with text to send.
@@ -1249,6 +1225,22 @@ fn panel_frame(margin: f32) -> egui::Frame {
 
 fn section_label(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).size(9.0).color(DIM).monospace().strong());
+}
+
+fn field_label(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).size(8.5).color(DIM).monospace());
+}
+
+/// One brain setting box: URL, model or key.
+fn brain_field(ui: &mut egui::Ui, value: &mut String, hint: &str, secret: bool) {
+    ui.add(
+        egui::TextEdit::singleline(value)
+            .hint_text(hint)
+            .password(secret)
+            .desired_width(f32::INFINITY)
+            .text_color(TEXT)
+            .font(egui::FontId::monospace(10.0)),
+    );
 }
 
 /// Label and value on one line, no bar.
