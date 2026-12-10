@@ -183,6 +183,10 @@ struct Jarvis {
     brain: brain::LlmConfig,
     /// Persisted between runs: speech on/off, and the brain address if set here.
     settings: store::Settings,
+    /// The three brain fields as typed in the side panel, before saving.
+    brain_url_input: String,
+    brain_model_input: String,
+    brain_key_input: String,
     mic: Option<audio::Mic>,
     mic_error: Option<String>,
     mic_reported: bool,
@@ -240,6 +244,11 @@ impl Jarvis {
             brain.key = Some(key.clone());
         }
 
+        // The side-panel fields start on what the brain is using now.
+        let brain_url_input = brain.url.clone();
+        let brain_model_input = brain.model.clone();
+        let brain_key_input = brain.key.clone().unwrap_or_default();
+
         let mut turns = store::load_history();
         if turns.is_empty() {
             turns.push(Turn {
@@ -263,6 +272,9 @@ impl Jarvis {
             live: String::new(),
             input_state: std::sync::Arc::new(input::InputState::new()),
             brain,
+            brain_url_input,
+            brain_model_input,
+            brain_key_input,
             settings,
             mic,
             mic_error,
@@ -928,6 +940,8 @@ impl Jarvis {
             format!("{model_name} · {}", self.stt.language())
         };
 
+        let mut save_brain = false;
+
         egui::SidePanel::left("readout")
             .exact_width(250.0)
             .resizable(false)
@@ -989,6 +1003,39 @@ impl Jarvis {
                 ui.add_space(4.0);
                 ui.label(RichText::new(&self.stats.os).size(10.5).color(TEXT));
 
+                ui.add_space(12.0);
+                section_label(ui, "BRAIN");
+                ui.add_space(4.0);
+                ui.label(RichText::new("URL").size(8.5).color(DIM).monospace());
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.brain_url_input)
+                        .hint_text("http://127.0.0.1:5001/v1/chat/completions")
+                        .desired_width(f32::INFINITY)
+                        .text_color(TEXT)
+                        .font(egui::FontId::monospace(10.0)),
+                );
+                ui.label(RichText::new("MODEL").size(8.5).color(DIM).monospace());
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.brain_model_input)
+                        .hint_text("model name")
+                        .desired_width(f32::INFINITY)
+                        .text_color(TEXT)
+                        .font(egui::FontId::monospace(10.0)),
+                );
+                ui.label(RichText::new("KEY (optional)").size(8.5).color(DIM).monospace());
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.brain_key_input)
+                        .hint_text("bearer token")
+                        .password(true)
+                        .desired_width(f32::INFINITY)
+                        .text_color(TEXT)
+                        .font(egui::FontId::monospace(10.0)),
+                );
+                ui.add_space(4.0);
+                if ui.button("Save brain").clicked() {
+                    save_brain = true;
+                }
+
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.label(
                         RichText::new("Ctrl+Space talk · /look · /screenshot · /drag · /draw · /move · /run · ENTER send · ESC quits")
@@ -998,6 +1045,45 @@ impl Jarvis {
                     );
                 });
             });
+
+        if save_brain {
+            self.apply_brain();
+        }
+    }
+
+    /// Take the three fields from the side panel, use them at once, and save
+    /// them. An empty field falls back to the environment the app started with
+    /// (`JARVIS_LLM_URL`, `JARVIS_LLM_MODEL`, `JARVIS_LLM_KEY`), so clearing a
+    /// box never leaves an old value hidden behind it.
+    fn apply_brain(&mut self) {
+        let env = brain::LlmConfig::from_env();
+        let clean = |text: &str| {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        };
+        let url = clean(&self.brain_url_input);
+        let model = clean(&self.brain_model_input);
+        let key = clean(&self.brain_key_input);
+
+        self.brain.url = url.clone().unwrap_or(env.url);
+        self.brain.model = model.clone().unwrap_or(env.model);
+        self.brain.key = key.clone().or(env.key);
+        self.settings.llm_url = url;
+        self.settings.llm_model = model;
+        self.settings.llm_key = key;
+        self.settings.save();
+
+        // Show what is really in use, not what was typed.
+        self.brain_url_input = self.brain.url.clone();
+        self.brain_model_input = self.brain.model.clone();
+        self.brain_key_input = self.brain.key.clone().unwrap_or_default();
+
+        let line = format!("Brain set to {}.", self.brain.display());
+        self.push(false, line, false);
     }
 
     /// Returns true when the user pressed ENTER with text to send.
