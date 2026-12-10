@@ -236,6 +236,9 @@ impl Jarvis {
         if let Some(model) = &settings.llm_model {
             brain.model = model.clone();
         }
+        if let Some(key) = &settings.llm_key {
+            brain.key = Some(key.clone());
+        }
 
         let mut turns = store::load_history();
         if turns.is_empty() {
@@ -321,6 +324,7 @@ impl Jarvis {
         let history_msgs = history_messages(&prior);
 
         let (url, model) = (self.brain.url.clone(), self.brain.model.clone());
+        let key = self.brain.key.clone();
         let tx = self.reply_tx.clone();
         let stream_tx = self.stream_tx.clone();
         let ctx = ctx.clone();
@@ -339,7 +343,7 @@ impl Jarvis {
             let mut final_answer: Result<String, String> = Err("The brain didn't answer.".to_string());
             let mut last_result: Option<String> = None;
             for _ in 0..8 {
-                match brain::chat_turn_stream(&url, &model, &messages, &tools, &mut sink) {
+                match brain::chat_turn_stream(&url, &model, key.as_deref(), &messages, &tools, &mut sink) {
                     Ok(brain::TurnResult::Final(t)) => {
                         final_answer = Ok(t);
                         break;
@@ -600,13 +604,14 @@ impl Jarvis {
             self.push(true, format!("/look {question}"), false);
             self.busy = true;
             let (url, model) = (self.brain.url.clone(), self.brain.model.clone());
+            let key = self.brain.key.clone();
             let tx = self.reply_tx.clone();
             let ctx = ctx.clone();
             std::thread::spawn(move || {
                 let result = (|| {
                     let (png, _, _) = screen::grab()?;
                     let uri = format!("data:image/png;base64,{}", tts::base64(&png));
-                    brain::ask_image(&url, &model, &question, &uri)
+                    brain::ask_image(&url, &model, key.as_deref(), &question, &uri)
                 })();
                 let _ = tx.send(result);
                 ctx.request_repaint();

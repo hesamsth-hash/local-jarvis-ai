@@ -53,6 +53,8 @@ pub struct Settings {
     pub speech_on: bool,
     pub llm_url: Option<String>,
     pub llm_model: Option<String>,
+    /// Optional bearer token for the brain (Hermes Agent, locked KoboldCpp).
+    pub llm_key: Option<String>,
 }
 
 impl Settings {
@@ -69,6 +71,7 @@ impl Settings {
         }
         settings.llm_url = text_field(&value, "llm_url");
         settings.llm_model = text_field(&value, "llm_model");
+        settings.llm_key = text_field(&value, "llm_key");
         settings
     }
 
@@ -80,6 +83,7 @@ impl Settings {
                 "speech_on": self.speech_on,
                 "llm_url": self.llm_url,
                 "llm_model": self.llm_model,
+                "llm_key": self.llm_key,
             }),
         );
     }

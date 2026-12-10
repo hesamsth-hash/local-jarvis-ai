@@ -21,6 +21,9 @@ No markdown headings, no filler.";
 pub struct LlmConfig {
     pub url: String,
     pub model: String,
+    /// Optional bearer token for brains that need one (Hermes Agent's API
+    /// server, KoboldCpp with --password). Sent as `Authorization: Bearer`.
+    pub key: Option<String>,
 }
 
 impl LlmConfig {
@@ -29,6 +32,10 @@ impl LlmConfig {
             url: std::env::var("JARVIS_LLM_URL")
                 .unwrap_or_else(|_| "http://127.0.0.1:11434/v1/chat/completions".to_string()),
             model: std::env::var("JARVIS_LLM_MODEL").unwrap_or_else(|_| "llama3.2".to_string()),
+            key: std::env::var("JARVIS_LLM_KEY")
+                .ok()
+                .map(|k| k.trim().to_string())
+                .filter(|k| !k.is_empty()),
         }
     }
 
@@ -61,6 +68,7 @@ pub enum TurnResult {
 pub fn chat_turn(
     url: &str,
     model: &str,
+    key: Option<&str>,
     messages: &[serde_json::Value],
     tools: &serde_json::Value,
 ) -> Result<TurnResult, String> {
@@ -75,7 +83,7 @@ pub fn chat_turn(
     })
     .to_string();
 
-    match http_post(url, &body_with_tools) {
+    match http_post(url, &body_with_tools, key) {
         Ok(payload) => {
             let text = String::from_utf8_lossy(&payload);
             parse_turn(&text)
@@ -95,7 +103,7 @@ pub fn chat_turn(
                 "messages": messages,
             })
             .to_string();
-            match http_post(url, &body_plain) {
+            match http_post(url, &body_plain, key) {
                 Ok(payload) => {
                     let text = String::from_utf8_lossy(&payload);
                     parse_turn(&text)
@@ -112,6 +120,7 @@ pub fn chat_turn(
 pub fn chat_turn_stream(
     url: &str,
     model: &str,
+    key: Option<&str>,
     messages: &[serde_json::Value],
     tools: &serde_json::Value,
     sink: &mut dyn FnMut(&str),
@@ -129,7 +138,7 @@ pub fn chat_turn_stream(
     let mut calls: BTreeMap<i64, (String, String, String)> = BTreeMap::new();
     let mut failure: Option<String> = None;
 
-    let outcome = http_sse(url, &body, &mut |data| {
+    let outcome = http_sse(url, &body, key, &mut |data| {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(data) else {
             return;
         };
@@ -183,7 +192,7 @@ pub fn chat_turn_stream(
         Err(error) => {
             let lower = error.to_ascii_lowercase();
             if lower.contains("tool") || lower.contains(" 400") || lower.contains(" 422") {
-                return chat_turn(url, model, messages, tools);
+                return chat_turn(url, model, key, messages, tools);
             }
             return Err(error);
         }
@@ -213,7 +222,12 @@ enum SseOutcome {
 
 /// POST with `Accept: text/event-stream`. Calls `on_event` for each `data:`
 /// line. Returns `Plain` when the server sent ordinary JSON instead.
-fn http_sse(url: &str, body: &str, on_event: &mut dyn FnMut(&str)) -> Result<SseOutcome, String> {
+fn http_sse(
+    url: &str,
+    body: &str,
+    key: Option<&str>,
+    on_event: &mut dyn FnMut(&str),
+) -> Result<SseOutcome, String> {
     let rest = url
         .strip_prefix("http://")
         .ok_or_else(|| "Only http:// endpoints are supported — point JARVIS at a local brain.".to_string())?;
@@ -231,8 +245,11 @@ fn http_sse(url: &str, body: &str, on_event: &mut dyn FnMut(&str)) -> Result<Sse
     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
     let _ = stream.set_read_timeout(Some(Duration::from_secs(300)));
 
+    let auth = key
+        .map(|k| format!("Authorization: Bearer {k}\r\n"))
+        .unwrap_or_default();
     let request = format!(
-        "POST {path} HTTP/1.1\r\nHost: {authority}\r\nContent-Type: application/json\r\n\
+        "POST {path} HTTP/1.1\r\nHost: {authority}\r\n{auth}Content-Type: application/json\r\n\
          Accept: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
@@ -390,7 +407,13 @@ impl Chunked {
 
 /// Ask a vision-capable model about an image. `image` is a data URI
 /// (`data:image/png;base64,...`). Blocking — worker thread.
-pub fn ask_image(url: &str, model: &str, prompt: &str, image: &str) -> Result<String, String> {
+pub fn ask_image(
+    url: &str,
+    model: &str,
+    key: Option<&str>,
+    prompt: &str,
+    image: &str,
+) -> Result<String, String> {
     let body = serde_json::json!({
         "model": model,
         "stream": false,
@@ -404,7 +427,7 @@ pub fn ask_image(url: &str, model: &str, prompt: &str, image: &str) -> Result<St
     })
     .to_string();
 
-    let payload = http_post(url, &body)?;
+    let payload = http_post(url, &body, key)?;
     let text = String::from_utf8_lossy(&payload);
     match parse_turn(&text)? {
         TurnResult::Final(t) => Ok(t),
@@ -539,7 +562,7 @@ fn truncate(text: &str, max: usize) -> String {
     }
 }
 
-fn http_post(url: &str, body: &str) -> Result<Vec<u8>, String> {
+fn http_post(url: &str, body: &str, key: Option<&str>) -> Result<Vec<u8>, String> {
     let rest = url
         .strip_prefix("http://")
         .ok_or_else(|| "Only http:// endpoints are supported — point JARVIS at a local brain.".to_string())?;
@@ -565,8 +588,11 @@ fn http_post(url: &str, body: &str) -> Result<Vec<u8>, String> {
     // this runs on a worker thread.
     let _ = stream.set_read_timeout(Some(Duration::from_secs(120)));
 
+    let auth = key
+        .map(|k| format!("Authorization: Bearer {k}\r\n"))
+        .unwrap_or_default();
     let request = format!(
-        "POST {path} HTTP/1.1\r\nHost: {authority}\r\nContent-Type: application/json\r\n\
+        "POST {path} HTTP/1.1\r\nHost: {authority}\r\n{auth}Content-Type: application/json\r\n\
          Accept: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
