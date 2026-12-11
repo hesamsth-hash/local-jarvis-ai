@@ -644,8 +644,20 @@ impl Jarvis {
                 }
                 if s.gpus.is_empty() {
                     line.push_str("\nGPU: none reported by the driver");
+                } else if s.vram_total > 0 {
+                    line.push_str(&format!(
+                        "\nGPU: {} · {:.0}% · {:.1}/{:.1} GB vram",
+                        s.gpus.join(", "),
+                        s.gpu_usage,
+                        sys::gb(s.vram_used),
+                        sys::gb(s.vram_total)
+                    ));
                 } else {
-                    line.push_str(&format!("\nGPU: {}", s.gpus.join(", ")));
+                    line.push_str(&format!(
+                        "\nGPU: {} · {:.0}%",
+                        s.gpus.join(", "),
+                        s.gpu_usage
+                    ));
                 }
                 line
             } else {
@@ -1103,6 +1115,24 @@ impl Jarvis {
                     ),
                     ram,
                 );
+
+                if !self.stats.gpus.is_empty() {
+                    let gpu = self.stats.gpu_usage.clamp(0.0, 100.0);
+                    meter(ui, "GPU", &format!("{gpu:.0}%"), gpu / 100.0);
+                    if self.stats.vram_total > 0 {
+                        let used = self.stats.vram_used as f32 / self.stats.vram_total as f32;
+                        meter(
+                            ui,
+                            "VRAM",
+                            &format!(
+                                "{:.1} / {:.1} GB",
+                                sys::gb(self.stats.vram_used),
+                                sys::gb(self.stats.vram_total)
+                            ),
+                            used.clamp(0.0, 1.0),
+                        );
+                    }
+                }
 
                 row(ui, "CORES", &self.stats.cores.to_string());
                 row(ui, "UPTIME", &sys::uptime_text(self.stats.uptime));
