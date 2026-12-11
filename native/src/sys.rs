@@ -292,7 +292,13 @@ fn watch_gpu() {
     thread::spawn(|| loop {
         let script = format!("while ($true) {{ {}; Start-Sleep -Seconds 2 }}", gpu_script());
         let mut command = Command::new("powershell.exe");
-        command.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script]);
+        command.args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            script.as_str(),
+        ]);
         command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
