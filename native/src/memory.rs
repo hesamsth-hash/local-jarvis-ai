@@ -79,7 +79,8 @@ pub fn remember(text: &str) -> String {
     }
     facts.push(text.to_string());
     save(&facts);
-    format!("Saved to memory ({} facts).", facts.len())
+    let noun = if facts.len() == 1 { "fact" } else { "facts" };
+    format!("Saved to memory ({} {noun}).", facts.len())
 }
 
 /// Find the facts that contain the query, case-insensitive. No query lists all.

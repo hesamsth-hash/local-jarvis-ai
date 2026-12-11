@@ -7,10 +7,13 @@
 use std::path::{Component, Path, PathBuf};
 
 pub fn root() -> PathBuf {
-    match std::env::var_os("JARVIS_FILES") {
+    let dir = match std::env::var_os("JARVIS_FILES") {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
         _ => crate::store::folder().join("files"),
-    }
+    };
+    // A first /ls must not fail just because nothing has been written yet.
+    let _ = std::fs::create_dir_all(&dir);
+    dir
 }
 
 /// A path inside the file area. Empty means the root itself.
