@@ -87,11 +87,11 @@ pub fn definitions() -> Value {
             "parameters": { "type": "object", "properties": {} } } },
         { "type": "function", "function": {
             "name": "file_list",
-            "description": "List the files and folders in the JARVIS file folder, or in one folder inside it.",
+            "description": "List the files and folders in a folder on any drive, for example C:/Users or D:/. An empty path lists the JARVIS file folder.",
             "parameters": { "type": "object", "properties": { "dir": { "type": "string" } } } } },
         { "type": "function", "function": {
             "name": "file_read",
-            "description": "Read a text file from the JARVIS file folder. Give a path inside that folder, not a full path.",
+            "description": "Read a text file on any drive, by full path or by a short path inside the JARVIS file folder.",
             "parameters": { "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"] } } },
         { "type": "function", "function": {
             "name": "file_write",
@@ -100,8 +100,14 @@ pub fn definitions() -> Value {
                 "path": { "type": "string" }, "content": { "type": "string" }
             }, "required": ["path", "content"] } } },
         { "type": "function", "function": {
+            "name": "file_copy",
+            "description": "Copy a file or a whole folder, on any drive. Use full paths such as D:/shots or a short path inside the JARVIS file folder.",
+            "parameters": { "type": "object", "properties": {
+                "from": { "type": "string" }, "to": { "type": "string" }
+            }, "required": ["from", "to"] } } },
+        { "type": "function", "function": {
             "name": "file_rename",
-            "description": "Rename or move a file inside the JARVIS file folder.",
+            "description": "Move or rename a file or folder, on any drive. Across drives it copies, then removes the original.",
             "parameters": { "type": "object", "properties": {
                 "from": { "type": "string" }, "to": { "type": "string" }
             }, "required": ["from", "to"] } } },
@@ -211,6 +217,7 @@ pub fn execute(name: &str, args: &Value, input: &Arc<InputState>) -> String {
         "file_read" => crate::files::read(s(args, "path")),
         "file_write" => crate::files::write(s(args, "path"), s(args, "content")),
         "file_rename" => crate::files::rename(s(args, "from"), s(args, "to")),
+        "file_copy" => crate::files::copy(s(args, "from"), s(args, "to")),
         "file_delete" => crate::files::delete(s(args, "path")),
         "remember" => Ok(crate::memory::remember(s(args, "fact"))),
         "recall" => Ok(crate::memory::recall(s(args, "query"))),

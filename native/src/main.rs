@@ -561,6 +561,26 @@ impl Jarvis {
             }
             return;
         }
+        if let Some(rest) = text.strip_prefix("/cp ") {
+            match rest.split_once('|') {
+                Some((from, to)) => match files::copy(from.trim(), to.trim()) {
+                    Ok(message) => self.push(false, message, false),
+                    Err(error) => self.push(false, error, true),
+                },
+                None => self.push(false, "Usage: /cp <from>|<to>".to_string(), true),
+            }
+            return;
+        }
+        if let Some(rest) = text.strip_prefix("/cut ") {
+            match rest.split_once('|') {
+                Some((from, to)) => match files::rename(from.trim(), to.trim()) {
+                    Ok(message) => self.push(false, message, false),
+                    Err(error) => self.push(false, error, true),
+                },
+                None => self.push(false, "Usage: /cut <from>|<to>".to_string(), true),
+            }
+            return;
+        }
         if let Some(rest) = text.strip_prefix("/mv ") {
             match rest.split_once('|') {
                 Some((from, to)) => match files::rename(from.trim(), to.trim()) {

@@ -76,6 +76,13 @@ pub fn spawn(tx: Sender<Stats>) {
         }
         let vram_total = if gpus.is_empty() { 0 } else { video_memory() };
         if !gpus.is_empty() {
+            // One sample now, so even the first `/status` carries real numbers
+            // instead of the zero the slot starts with.
+            if let Some((usage, used)) = gpu_once() {
+                if let Ok(mut slot) = gpu_slot().lock() {
+                    *slot = (usage, used);
+                }
+            }
             watch_gpu();
         }
 
@@ -255,18 +262,35 @@ fn gpu_slot() -> &'static Mutex<(f32, u64)> {
 /// One PowerShell process stays alive and prints a line every two seconds. A
 /// fresh process each time costs a second of startup for a number that changes
 /// every tick, and the first counter read is the slow one.
+/// The PowerShell that prints `usage;used` once.
+fn gpu_script() -> &'static str {
+    concat!(
+        "$u = Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -ErrorAction SilentlyContinue; ",
+        "$v = Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUAdapterMemory -ErrorAction SilentlyContinue; ",
+        "$a = ($u | Measure-Object UtilizationPercentage -Maximum).Maximum; ",
+        "$b = ($v | Measure-Object DedicatedUsage -Maximum).Maximum; ",
+        "if (-not $a) { $a = 0 }; if (-not $b) { $b = 0 }; ",
+        "'{0};{1}' -f [math]::Round($a, 1), [int64]$b"
+    )
+}
+
+fn parse_sample(line: &str) -> Option<(f32, u64)> {
+    let (usage, used) = line.split_once(';')?;
+    Some((
+        usage.trim().parse::<f32>().ok()?,
+        used.trim().parse::<u64>().ok()?,
+    ))
+}
+
+/// One reading, taken before the first frame is drawn.
+fn gpu_once() -> Option<(f32, u64)> {
+    let text = powershell(gpu_script());
+    text.lines().find_map(parse_sample)
+}
+
 fn watch_gpu() {
     thread::spawn(|| loop {
-        let script = concat!(
-            "while ($true) { ",
-            "$u = Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -ErrorAction SilentlyContinue; ",
-            "$v = Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUAdapterMemory -ErrorAction SilentlyContinue; ",
-            "$a = ($u | Measure-Object UtilizationPercentage -Maximum).Maximum; ",
-            "$b = ($v | Measure-Object DedicatedUsage -Maximum).Maximum; ",
-            "if (-not $a) { $a = 0 }; if (-not $b) { $b = 0 }; ",
-            "'{0};{1}' -f [math]::Round($a, 1), [int64]$b; ",
-            "Start-Sleep -Seconds 2 }"
-        );
+        let script = format!("while ($true) {{ {}; Start-Sleep -Seconds 2 }}", gpu_script());
         let mut command = Command::new("powershell.exe");
         command.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script]);
         command
@@ -281,17 +305,11 @@ fn watch_gpu() {
         if let Ok(mut child) = command.spawn() {
             if let Some(stdout) = child.stdout.take() {
                 for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                    let Some((usage, used)) = line.split_once(';') else {
-                        continue;
-                    };
-                    let (Ok(usage), Ok(used)) = (
-                        usage.trim().parse::<f32>(),
-                        used.trim().parse::<u64>(),
-                    ) else {
+                    let Some(sample) = parse_sample(&line) else {
                         continue;
                     };
                     if let Ok(mut slot) = gpu_slot().lock() {
-                        *slot = (usage, used);
+                        *slot = sample;
                     }
                 }
             }

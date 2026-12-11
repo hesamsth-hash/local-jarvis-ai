@@ -16,21 +16,48 @@ pub fn root() -> PathBuf {
     dir
 }
 
-/// A path inside the file area. Empty means the root itself.
+/// A path. A full one such as `D:\shots` or `C:\Users\me\notes.txt` is taken as
+/// it is, so any drive can be worked on; a short one sits under the file folder.
+/// `..` is refused in both forms, so a path cannot wander by guesswork.
 fn resolve(path: &str) -> Result<PathBuf, String> {
-    let base = root();
-    let mut out = base.clone();
-    for part in Path::new(path.trim()).components() {
-        match part {
-            Component::Normal(name) => out.push(name),
-            Component::CurDir => {}
-            Component::ParentDir => return Err("I can't leave the file folder.".to_string()),
-            Component::RootDir | Component::Prefix(_) => {
-                return Err("Give a path inside the file folder, not a full one.".to_string())
-            }
+    let raw = Path::new(path.trim());
+    if raw
+        .components()
+        .any(|part| matches!(part, Component::ParentDir))
+    {
+        return Err("I can't use \"..\" in a path.".to_string());
+    }
+    if raw.is_absolute() {
+        return Ok(raw.to_path_buf());
+    }
+    let mut out = root();
+    for part in raw.components() {
+        if let Component::Normal(name) = part {
+            out.push(name);
         }
     }
     Ok(out)
+}
+
+/// Places a wrong finger can erase a system with; refused even by an absolute
+/// path.
+fn protected(path: &Path) -> bool {
+    let text = path.display().to_string().to_lowercase();
+    // Drop the drive letter, so C:/Windows and D:/Windows compare the same.
+    let tail = match text.split_once(":\\") {
+        Some((_, rest)) => format!("\\{rest}"),
+        None => text,
+    };
+    let tail = tail.trim_end_matches('\\');
+    [
+        "\\windows",
+        "\\program files",
+        "\\program files (x86)",
+        "\\programdata",
+        "\\users",
+    ]
+    .iter()
+    .any(|guard| tail == *guard || tail.starts_with(&format!("{guard}\\")))
 }
 
 fn show(path: &Path) -> String {
@@ -98,14 +125,56 @@ pub fn rename(from: &str, to: &str) -> Result<String, String> {
     if !from.exists() {
         return Err(format!("There is no {}.", show(&from)));
     }
-    std::fs::rename(&from, &to).map_err(|e| format!("Couldn't rename: {e}"))?;
-    Ok(format!("Renamed {} to {}.", show(&from), show(&to)))
+    match std::fs::rename(&from, &to) {
+        Ok(()) => Ok(format!("Moved {} to {}.", show(&from), show(&to))),
+        Err(_) => {
+            // Across two drives a rename cannot work, so copy, then drop the old.
+            copy(&from.display().to_string(), &to.display().to_string())?;
+            delete(&from.display().to_string())?;
+            Ok(format!("Moved {} to {} (copied across drives).", show(&from), show(&to)))
+        }
+    }
+}
+
+/// Copy a file, or a whole folder with what is inside it.
+pub fn copy(from: &str, to: &str) -> Result<String, String> {
+    let from = resolve(from)?;
+    let to = resolve(to)?;
+    if !from.exists() {
+        return Err(format!("There is no {}.", show(&from)));
+    }
+    if from.is_dir() {
+        copy_dir(&from, &to).map_err(|e| format!("Couldn't copy the folder: {e}"))?;
+        return Ok(format!("Copied folder {} to {}.", show(&from), show(&to)));
+    }
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Couldn't make the folder: {e}"))?;
+    }
+    let bytes = std::fs::copy(&from, &to).map_err(|e| format!("Couldn't copy: {e}"))?;
+    Ok(format!("Copied {} to {} ({bytes} bytes).", show(&from), show(&to)))
+}
+
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
 }
 
 pub fn delete(path: &str) -> Result<String, String> {
     let path = resolve(path)?;
-    if path == root() {
-        return Err("I won't delete the whole file folder.".to_string());
+    if path == root() || path.parent().is_none() {
+        return Err("I won't delete a whole drive or the whole file folder.".to_string());
+    }
+    if protected(&path) {
+        return Err(format!("{} is a system folder, so I won't touch it.", path.display()));
     }
     if path.is_dir() {
         std::fs::remove_dir_all(&path).map_err(|e| format!("Couldn't delete: {e}"))?;
