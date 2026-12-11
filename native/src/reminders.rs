@@ -65,8 +65,12 @@ fn when(due: u64) -> String {
     let left = due - at;
     if left < 60 {
         format!("in {left} seconds")
+    } else if left < 120 {
+        "in 1 minute".to_string()
     } else if left < 5400 {
         format!("in {} minutes", (left + 30) / 60)
+    } else if left < 7200 {
+        "in 1 hour".to_string()
     } else {
         format!("in {} hours", (left + 1800) / 3600)
     }
