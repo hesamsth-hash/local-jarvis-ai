@@ -128,6 +128,18 @@ pub fn definitions() -> Value {
             "description": "List the reminders that have not fired yet.",
             "parameters": { "type": "object", "properties": {} } } },
         { "type": "function", "function": {
+            "name": "system_stats",
+            "description": "Read the live machine readout: host, OS, CPU load and model, RAM, GPU name, GPU load and video memory, and uptime. Use it for any question about this computer's current state.",
+            "parameters": { "type": "object", "properties": {} } } },
+        { "type": "function", "function": {
+            "name": "web_search",
+            "description": "Search the internet for a fact, a definition, a place or a person. Needs an internet connection.",
+            "parameters": { "type": "object", "properties": { "query": { "type": "string" } }, "required": ["query"] } } },
+        { "type": "function", "function": {
+            "name": "weather",
+            "description": "Report the current weather and today's high and low for a city. Needs an internet connection.",
+            "parameters": { "type": "object", "properties": { "place": { "type": "string" } }, "required": ["place"] } } },
+        { "type": "function", "function": {
             "name": "memory_count",
             "description": "Tell how many facts are in long-term memory.",
             "parameters": { "type": "object", "properties": {} } } },
@@ -205,6 +217,9 @@ pub fn execute(name: &str, args: &Value, input: &Arc<InputState>) -> String {
         "reminder_add" => Ok(crate::reminders::add(s(args, "text"), i(args, "minutes") as i64)),
         "reminder_list" => Ok(crate::reminders::list()),
         "memory_count" => Ok(format!("{} facts in memory.", crate::memory::count())),
+        "system_stats" => Ok(crate::sys::last_summary()),
+        "web_search" => crate::web::search(s(args, "query")),
+        "weather" => crate::web::weather(s(args, "place")),
         other => Ok(format!("Unknown tool: {other}")),
     };
     truncate_result(out.unwrap_or_else(|e| e))

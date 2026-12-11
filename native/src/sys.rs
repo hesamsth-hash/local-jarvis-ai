@@ -88,6 +88,9 @@ pub fn spawn(tx: Sender<Stats>) {
                 host: System::host_name().unwrap_or_default(),
                 os: System::long_os_version().unwrap_or_default(),
             };
+            if let Ok(mut slot) = latest().lock() {
+                *slot = summary(&stats);
+            }
             if tx.send(stats).is_err() {
                 return; // window closed
             }
@@ -132,6 +135,60 @@ fn video_adapters() -> Vec<String> {
         .filter(|line| !line.to_lowercase().contains("microsoft basic"))
         .map(str::to_string)
         .collect()
+}
+
+static LATEST: OnceLock<Mutex<String>> = OnceLock::new();
+
+fn latest() -> &'static Mutex<String> {
+    LATEST.get_or_init(|| Mutex::new(String::new()))
+}
+
+/// The readout `/status` prints, and the answer the brain gets from its
+/// `system_stats` tool — one text, so the spoken numbers are the shown numbers.
+pub fn summary(stats: &Stats) -> String {
+    if !stats.ready() {
+        return "stats not ready yet".to_string();
+    }
+    let mut line = format!(
+        "{} · {} · cpu {:.0}% · ram {:.1}/{:.1} GB · up {}",
+        stats.host,
+        stats.os,
+        stats.cpu,
+        gb(stats.ram_used),
+        gb(stats.ram_total),
+        uptime_text(stats.uptime)
+    );
+    if !stats.cpu_brand.is_empty() {
+        line.push_str(&format!("\nCPU: {}", stats.cpu_brand));
+    }
+    if stats.gpus.is_empty() {
+        line.push_str("\nGPU: none reported by the driver");
+    } else if stats.vram_total > 0 {
+        line.push_str(&format!(
+            "\nGPU: {} · {:.0}% · {:.1}/{:.1} GB vram",
+            stats.gpus.join(", "),
+            stats.gpu_usage,
+            gb(stats.vram_used),
+            gb(stats.vram_total)
+        ));
+    } else {
+        line.push_str(&format!(
+            "\nGPU: {} · {:.0}%",
+            stats.gpus.join(", "),
+            stats.gpu_usage
+        ));
+    }
+    line
+}
+
+/// The newest readout, already formatted, for a tool call.
+pub fn last_summary() -> String {
+    let text = latest().lock().map(|slot| slot.clone()).unwrap_or_default();
+    if text.is_empty() {
+        "The machine readout is not ready yet.".to_string()
+    } else {
+        text
+    }
 }
 
 static GPU: OnceLock<Mutex<(f32, u64)>> = OnceLock::new();

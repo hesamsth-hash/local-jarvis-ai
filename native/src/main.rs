@@ -26,6 +26,7 @@
 mod audio;
 mod brain;
 mod files;
+mod web;
 mod input;
 mod memory;
 mod orb;
@@ -606,6 +607,38 @@ impl Jarvis {
             self.push(false, message, false);
             return;
         }
+        if text == "/search" || text.starts_with("/search ") {
+            let query = text.strip_prefix("/search").unwrap_or("").trim().to_string();
+            if query.is_empty() {
+                self.push(false, "Usage: /search <words>".to_string(), true);
+                return;
+            }
+            self.push(true, format!("/search {query}"), false);
+            self.busy = true;
+            let tx = self.local_tx.clone();
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(web::search(&query));
+                ctx.request_repaint();
+            });
+            return;
+        }
+        if text == "/weather" || text.starts_with("/weather ") {
+            let place = text.strip_prefix("/weather").unwrap_or("").trim().to_string();
+            if place.is_empty() {
+                self.push(false, "Usage: /weather <city>".to_string(), true);
+                return;
+            }
+            self.push(true, format!("/weather {place}"), false);
+            self.busy = true;
+            let tx = self.local_tx.clone();
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(web::weather(&place));
+                ctx.request_repaint();
+            });
+            return;
+        }
         if text == "/reminders" {
             let message = reminders::list();
             self.push(false, message, false);
@@ -628,41 +661,7 @@ impl Jarvis {
             return;
         }
         if text == "/status" {
-            let s = &self.stats;
-            let message = if s.ready() {
-                let mut line = format!(
-                    "{} · {} · cpu {:.0}% · ram {:.1}/{:.1} GB · up {}",
-                    s.host,
-                    s.os,
-                    s.cpu,
-                    sys::gb(s.ram_used),
-                    sys::gb(s.ram_total),
-                    sys::uptime_text(s.uptime)
-                );
-                if !s.cpu_brand.is_empty() {
-                    line.push_str(&format!("\nCPU: {}", s.cpu_brand));
-                }
-                if s.gpus.is_empty() {
-                    line.push_str("\nGPU: none reported by the driver");
-                } else if s.vram_total > 0 {
-                    line.push_str(&format!(
-                        "\nGPU: {} · {:.0}% · {:.1}/{:.1} GB vram",
-                        s.gpus.join(", "),
-                        s.gpu_usage,
-                        sys::gb(s.vram_used),
-                        sys::gb(s.vram_total)
-                    ));
-                } else {
-                    line.push_str(&format!(
-                        "\nGPU: {} · {:.0}%",
-                        s.gpus.join(", "),
-                        s.gpu_usage
-                    ));
-                }
-                line
-            } else {
-                "stats not ready yet".to_string()
-            };
+            let message = sys::summary(&self.stats);
             self.push(false, message, false);
             return;
         }
@@ -1205,7 +1204,7 @@ impl Jarvis {
 
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.label(
-                        RichText::new("Ctrl+Space talk · /look · /screenshot · /drag · /draw · /ls · /read · /write · /remember · /remind · /export · /run · ENTER send · ESC quits")
+                        RichText::new("Ctrl+Space talk · /look · /status · /search · /weather · /app · /ls · /read · /write · /remember · /remind · /export · ENTER send · ESC quits")
                             .size(9.0)
                             .color(DIM)
                             .monospace(),
