@@ -9,7 +9,8 @@
 //             JARVIS_PIPER_VOICE   the .onnx model (its .onnx.json sits beside it)
 //             JARVIS_PIPER_LENGTH_SCALE   1.0 normal, <1 faster (clamped 0.5–2.0)
 //   Defaults: %USERPROFILE%\.jarvis\piper\piper.exe
-//             %USERPROFILE%\.jarvis\models\en_US-ljspeech-medium.onnx
+//             %USERPROFILE%\.jarvis\models\en_US-lessac-medium.onnx  (male)
+//             %USERPROFILE%\.jarvis\models\en_US-ljspeech-medium.onnx  (older)
 //
 // Install all of it with one command:
 //   powershell -ExecutionPolicy Bypass -File native\setup-voice.ps1
@@ -201,11 +202,18 @@ fn piper_voice() -> Option<PathBuf> {
         None => home()
             .map(|home| {
                 let base = home.join(".jarvis");
-                vec![
-                    base.join("models").join("en_US-ljspeech-medium.onnx"),
-                    base.join("voices").join("en_US-ljspeech-medium.onnx"),
-                    base.join("piper").join("en_US-ljspeech-medium.onnx"),
-                ]
+                // A male voice first, then the older female one, so installs
+                // that only have ljspeech keep speaking. Ryan is not used: its
+                // sounds need a newer Piper than the one this app ships with.
+                let names = ["en_US-lessac-medium.onnx", "en_US-ljspeech-medium.onnx"];
+                let folders = ["models", "voices", "piper"];
+                let mut paths = Vec::new();
+                for name in names {
+                    for folder in folders {
+                        paths.push(base.join(folder).join(name));
+                    }
+                }
+                paths
             })
             .unwrap_or_default(),
     };

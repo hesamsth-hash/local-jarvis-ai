@@ -19,8 +19,8 @@
 
   Flags:
       -Voice en_US-ljspeech-medium   pick another Piper voice (en_US-lessac-medium,
-                                     en_GB-alba-medium, ...). Public-domain LJ
-                                     Speech is the default.
+                                     en_GB-alba-medium, ...). The male Lessac
+                                     voice is the default.
       -LongModel                     ggml-small.en.bin instead of base (~466 MB)
       -SkipWhisper                   only set up speaking
       -SkipPiper                     only set up hearing
@@ -30,7 +30,7 @@
 
 [CmdletBinding()]
 param(
-    [string]$Voice = "en_US-ljspeech-medium",
+    [string]$Voice = "en_US-lessac-medium",
     [switch]$SkipWhisper,
     [switch]$SkipPiper,
     [switch]$LongModel,
@@ -183,7 +183,7 @@ if (-not $SkipPiper) {
         }
     }
 
-    # en_US-ljspeech-medium  ->  en / en_US / ljspeech / medium
+    # en_US-lessac-medium  ->  en / en_US / lessac / medium
     $parts = $Voice -split "-"
     if ($parts.Count -ne 3) {
         throw "Voice must look like en_US-ljspeech-medium, not '$Voice'."
