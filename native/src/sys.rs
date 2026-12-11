@@ -1,6 +1,6 @@
 // Machine readout — sampled on its own thread so the UI never blocks on it.
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::Sender;
 use std::sync::{Mutex, OnceLock};
@@ -96,17 +96,40 @@ pub fn spawn(tx: Sender<Stats>) {
     });
 }
 
+/// Run a PowerShell line and hand back what it printed. Called directly, not
+/// through cmd, so a script with quotes or pipes arrives whole.
+fn powershell(script: &str) -> String {
+    let mut command = Command::new("powershell.exe");
+    command.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script]);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let Ok(mut child) = command.spawn() else {
+        return String::new();
+    };
+    let mut text = String::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        let _ = stdout.read_to_string(&mut text);
+    }
+    let _ = child.wait();
+    text
+}
+
 /// The graphics adapters, straight from Windows, for machines whose sensors do
 /// not list one. One call at startup, on the stats thread, never in the UI.
 fn video_adapters() -> Vec<String> {
-    let out = crate::shell::run(
-        "powershell -NoProfile -Command \"Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name\"",
-        Duration::from_secs(15),
-    );
-    out.stdout
+    powershell("Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name")
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
+        // Windows lists a software renderer beside the real card.
+        .filter(|line| !line.to_lowercase().contains("microsoft basic"))
         .map(str::to_string)
         .collect()
 }
@@ -170,11 +193,10 @@ fn watch_gpu() {
 
 /// Video memory on the main adapter, in bytes. Read once at startup.
 fn video_memory() -> u64 {
-    let out = crate::shell::run(
-        "powershell -NoProfile -Command \"[int64](Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Measure-Object AdapterRAM -Maximum).Maximum\"",
-        Duration::from_secs(20),
+    let text = powershell(
+        "[int64](Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Measure-Object AdapterRAM -Maximum).Maximum",
     );
-    out.stdout.trim().parse().unwrap_or(0)
+    text.trim().parse().unwrap_or(0)
 }
 
 pub fn gb(bytes: u64) -> f32 {
