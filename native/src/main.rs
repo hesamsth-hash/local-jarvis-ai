@@ -25,14 +25,17 @@
 
 mod audio;
 mod brain;
+mod files;
 mod input;
+mod memory;
 mod orb;
+mod reminders;
 mod screen;
-mod tools;
-mod shell;
 mod stt;
 mod store;
 mod sys;
+mod tools;
+mod shell;
 mod tts;
 
 use std::collections::VecDeque;
@@ -219,6 +222,7 @@ impl Jarvis {
 
         let (stats_tx, stats_rx) = channel();
         sys::spawn(stats_tx);
+        reminders::spawn();
         let (reply_tx, reply_rx) = channel();
         let (local_tx, local_rx) = channel();
         let (stream_tx, stream_rx) = channel();
@@ -504,6 +508,99 @@ impl Jarvis {
                 None => (rest.trim(), ""),
             };
             match shell::notify(title, body) {
+                Ok(message) => self.push(false, message, false),
+                Err(error) => self.push(false, error, true),
+            }
+            return;
+        }
+        // --- files, memory, reminders (ported from the web app) ---
+        if text == "/ls" || text.starts_with("/ls ") {
+            let dir = text.strip_prefix("/ls").unwrap_or("").trim();
+            match files::list(dir) {
+                Ok(message) => self.push(false, message, false),
+                Err(error) => self.push(false, error, true),
+            }
+            return;
+        }
+        if let Some(path) = text.strip_prefix("/read ") {
+            match files::read(path.trim()) {
+                Ok(message) => self.push(false, message, false),
+                Err(error) => self.push(false, error, true),
+            }
+            return;
+        }
+        if let Some(rest) = text.strip_prefix("/write ") {
+            match rest.split_once('|') {
+                Some((path, body)) => match files::write(path.trim(), body) {
+                    Ok(message) => self.push(false, message, false),
+                    Err(error) => self.push(false, error, true),
+                },
+                None => self.push(false, "Usage: /write <path>|<text>".to_string(), true),
+            }
+            return;
+        }
+        if let Some(rest) = text.strip_prefix("/mv ") {
+            match rest.split_once('|') {
+                Some((from, to)) => match files::rename(from.trim(), to.trim()) {
+                    Ok(message) => self.push(false, message, false),
+                    Err(error) => self.push(false, error, true),
+                },
+                None => self.push(false, "Usage: /mv <from>|<to>".to_string(), true),
+            }
+            return;
+        }
+        if let Some(path) = text.strip_prefix("/rm ") {
+            match files::delete(path.trim()) {
+                Ok(message) => self.push(false, message, false),
+                Err(error) => self.push(false, error, true),
+            }
+            return;
+        }
+        if let Some(fact) = text.strip_prefix("/remember ") {
+            let message = memory::remember(fact);
+            self.push(false, message, false);
+            return;
+        }
+        if text == "/memory" || text.starts_with("/memory ") {
+            let query = text.strip_prefix("/memory").unwrap_or("").trim().to_string();
+            let message = memory::recall(&query);
+            self.push(false, message, false);
+            return;
+        }
+        if let Some(rest) = text.strip_prefix("/forget ") {
+            let message = memory::forget(rest);
+            self.push(false, message, false);
+            return;
+        }
+        if let Some(rest) = text.strip_prefix("/remind ") {
+            let rest = rest.trim();
+            let (minutes, body) = match rest.split_once(char::is_whitespace) {
+                Some((first, body)) => match first.parse::<i64>() {
+                    Ok(minutes) => (minutes, body),
+                    Err(_) => (0, rest),
+                },
+                None => (0, rest),
+            };
+            let message = reminders::add(body, minutes);
+            self.push(false, message, false);
+            return;
+        }
+        if text == "/reminders" {
+            let message = reminders::list();
+            self.push(false, message, false);
+            return;
+        }
+        if text == "/export" {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let mut body = String::new();
+            for turn in &self.turns {
+                let who = if turn.from_user { "YOU" } else { "JARVIS" };
+                body.push_str(&format!("**{who}:** {}\n\n", turn.text));
+            }
+            match files::write(&format!("transcript-{stamp}.md"), &body) {
                 Ok(message) => self.push(false, message, false),
                 Err(error) => self.push(false, error, true),
             }
@@ -1004,6 +1101,19 @@ impl Jarvis {
                 ui.label(RichText::new(&self.stats.os).size(10.5).color(TEXT));
 
                 ui.add_space(12.0);
+                section_label(ui, "MEMORY");
+                ui.add_space(4.0);
+                row(ui, "FACTS", &memory::count().to_string());
+                for fact in memory::recent(2) {
+                    let line = if fact.chars().count() > 30 {
+                        format!("{}…", fact.chars().take(29).collect::<String>())
+                    } else {
+                        fact.clone()
+                    };
+                    ui.label(RichText::new(line).size(10.0).color(DIM));
+                }
+
+                ui.add_space(12.0);
                 section_label(ui, "BRAIN");
                 ui.add_space(4.0);
                 field_label(ui, "URL");
@@ -1019,7 +1129,7 @@ impl Jarvis {
 
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.label(
-                        RichText::new("Ctrl+Space talk · /look · /screenshot · /drag · /draw · /move · /run · ENTER send · ESC quits")
+                        RichText::new("Ctrl+Space talk · /look · /screenshot · /drag · /draw · /ls · /read · /write · /remember · /remind · /export · /run · ENTER send · ESC quits")
                             .size(9.0)
                             .color(DIM)
                             .monospace(),

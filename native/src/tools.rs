@@ -81,6 +81,52 @@ pub fn definitions() -> Value {
             "name": "screen_metrics",
             "description": "Get the width and height of the main display in pixels.",
             "parameters": { "type": "object", "properties": {} } } },
+        { "type": "function", "function": {
+            "name": "file_list",
+            "description": "List the files and folders in the JARVIS file folder, or in one folder inside it.",
+            "parameters": { "type": "object", "properties": { "dir": { "type": "string" } } } } },
+        { "type": "function", "function": {
+            "name": "file_read",
+            "description": "Read a text file from the JARVIS file folder. Give a path inside that folder, not a full path.",
+            "parameters": { "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"] } } },
+        { "type": "function", "function": {
+            "name": "file_write",
+            "description": "Create or replace a text file in the JARVIS file folder and return the size written.",
+            "parameters": { "type": "object", "properties": {
+                "path": { "type": "string" }, "content": { "type": "string" }
+            }, "required": ["path", "content"] } } },
+        { "type": "function", "function": {
+            "name": "file_rename",
+            "description": "Rename or move a file inside the JARVIS file folder.",
+            "parameters": { "type": "object", "properties": {
+                "from": { "type": "string" }, "to": { "type": "string" }
+            }, "required": ["from", "to"] } } },
+        { "type": "function", "function": {
+            "name": "file_delete",
+            "description": "Delete a file or folder inside the JARVIS file folder. Ask the user first.",
+            "parameters": { "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"] } } },
+        { "type": "function", "function": {
+            "name": "remember",
+            "description": "Keep a short fact in long-term memory, such as a name, a preference or a project detail.",
+            "parameters": { "type": "object", "properties": { "fact": { "type": "string" } }, "required": ["fact"] } } },
+        { "type": "function", "function": {
+            "name": "recall",
+            "description": "Search the long-term memory for saved facts. An empty query returns every fact.",
+            "parameters": { "type": "object", "properties": { "query": { "type": "string" } } } } },
+        { "type": "function", "function": {
+            "name": "reminder_add",
+            "description": "Set a reminder that shows a system notification after the given number of minutes.",
+            "parameters": { "type": "object", "properties": {
+                "text": { "type": "string" }, "minutes": { "type": "integer" }
+            }, "required": ["text"] } } },
+        { "type": "function", "function": {
+            "name": "reminder_list",
+            "description": "List the reminders that have not fired yet.",
+            "parameters": { "type": "object", "properties": {} } } },
+        { "type": "function", "function": {
+            "name": "memory_count",
+            "description": "Tell how many facts are in long-term memory.",
+            "parameters": { "type": "object", "properties": {} } } },
     ])
 }
 
@@ -144,6 +190,16 @@ pub fn execute(name: &str, args: &Value, input: &Arc<InputState>) -> String {
         "screen_metrics" => input
             .main_display()
             .map(|(w, h)| format!("Main display: {w}x{h}.")),
+        "file_list" => crate::files::list(s(args, "dir")),
+        "file_read" => crate::files::read(s(args, "path")),
+        "file_write" => crate::files::write(s(args, "path"), s(args, "content")),
+        "file_rename" => crate::files::rename(s(args, "from"), s(args, "to")),
+        "file_delete" => crate::files::delete(s(args, "path")),
+        "remember" => Ok(crate::memory::remember(s(args, "fact"))),
+        "recall" => Ok(crate::memory::recall(s(args, "query"))),
+        "reminder_add" => Ok(crate::reminders::add(s(args, "text"), i(args, "minutes") as i64)),
+        "reminder_list" => Ok(crate::reminders::list()),
+        "memory_count" => Ok(format!("{} facts in memory.", crate::memory::count())),
         other => Ok(format!("Unknown tool: {other}")),
     };
     truncate_result(out.unwrap_or_else(|e| e))
