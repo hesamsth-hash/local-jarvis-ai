@@ -169,6 +169,68 @@ pub fn open(target: &str) -> Result<String, String> {
     }
 }
 
+/// The Tauri `launch_app` command: a short name map first, then the shell, so
+/// "chrome", "notepad" or "task manager" all work as spoken.
+pub fn launch_app(name: &str) -> Result<String, String> {
+    let lowered = name.trim().to_lowercase();
+    if lowered.is_empty() {
+        return Err("Usage: /app <name>".to_string());
+    }
+    let candidates: Vec<&str> = match lowered.as_str() {
+        "chrome" | "browser" | "google chrome" => vec!["chrome", "msedge"],
+        "edge" | "microsoft edge" => vec!["msedge"],
+        "firefox" => vec!["firefox"],
+        "notepad" => vec!["notepad"],
+        "calculator" | "calc" => vec!["calc"],
+        "paint" => vec!["mspaint"],
+        "explorer" | "files" => vec!["explorer"],
+        "task manager" => vec!["taskmgr"],
+        "cmd" | "terminal" | "powershell" => vec!["powershell"],
+        "vscode" | "code" | "visual studio code" => vec!["code"],
+        "spotify" => vec!["spotify"],
+        "discord" => vec!["discord"],
+        "steam" => vec!["steam"],
+        other => vec![other],
+    };
+    let mut last = String::new();
+    for candidate in candidates {
+        match open(candidate) {
+            Ok(_) => return Ok(format!("Launched {candidate}.")),
+            Err(error) => last = error,
+        }
+    }
+    Err(format!("Couldn't launch \"{name}\" ({last})"))
+}
+
+/// The Tauri `execute_command` command: run the program directly, and fall back
+/// to the shell so PATH names, documents and folders resolve too.
+pub fn launch(command: &str, args: &[String]) -> Result<String, String> {
+    let command = command.trim();
+    if command.is_empty() {
+        return Err("Usage: /start <program> [args]".to_string());
+    }
+    let mut direct = Command::new(command);
+    direct.args(args);
+    direct
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    match direct.spawn() {
+        Ok(child) => Ok(format!("Launched {command} (PID {}).", child.id())),
+        Err(_) => {
+            let mut line = command.to_string();
+            for arg in args {
+                line.push(' ');
+                line.push_str(arg);
+            }
+            match open(&line) {
+                Ok(_) => Ok(format!("Launched {command} through the shell.")),
+                Err(error) => Err(format!("Couldn't launch {command} ({error})")),
+            }
+        }
+    }
+}
+
 fn drain(pipe: Option<impl Read>) -> String {
     let mut bytes = Vec::new();
     if let Some(mut pipe) = pipe {

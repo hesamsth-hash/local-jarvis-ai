@@ -9,6 +9,8 @@ use sysinfo::System;
 #[derive(Default)]
 pub struct Stats {
     pub cpu: f32,
+    pub cpu_brand: String,
+    pub gpus: Vec<String>,
     pub ram_used: u64,
     pub ram_total: u64,
     pub cores: usize,
@@ -32,12 +34,35 @@ pub fn spawn(tx: Sender<Stats>) {
         system.refresh_cpu_usage();
         thread::sleep(Duration::from_millis(300));
 
+        // The CPU name and the graphics adapters do not change, so they are read
+        // once, the same way the Tauri system_info command reported them.
+        let cpu_brand = system
+            .cpus()
+            .first()
+            .map(|cpu| cpu.brand().trim().to_string())
+            .unwrap_or_default();
+        let components = sysinfo::Components::new_with_refreshed_list();
+        let gpus: Vec<String> = components
+            .list()
+            .iter()
+            .filter_map(|component| {
+                let label = component.label().to_lowercase();
+                if label.contains("gpu") || label.contains("graphics") || label.contains("vga") {
+                    Some(component.label().to_string())
+                } else {
+                    None
+                }
+            })
+            .collect();
+
         loop {
             system.refresh_cpu_usage();
             system.refresh_memory();
 
             let stats = Stats {
                 cpu: system.global_cpu_usage(),
+                cpu_brand: cpu_brand.clone(),
+                gpus: gpus.clone(),
                 ram_used: system.used_memory(),
                 ram_total: system.total_memory(),
                 cores: system.cpus().len(),

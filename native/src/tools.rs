@@ -70,6 +70,10 @@ pub fn definitions() -> Value {
                 "title": { "type": "string" }, "body": { "type": "string" }
             }, "required": ["title"] } } },
         { "type": "function", "function": {
+            "name": "launch_app",
+            "description": "Start a program by its common name, such as chrome, notepad, calculator, edge, task manager or vscode.",
+            "parameters": { "type": "object", "properties": { "name": { "type": "string" } }, "required": ["name"] } } },
+        { "type": "function", "function": {
             "name": "look",
             "description": "Capture the screen and attach it so you can answer questions about what is visible.",
             "parameters": { "type": "object", "properties": {} } } },
@@ -184,6 +188,7 @@ pub fn execute(name: &str, args: &Value, input: &Arc<InputState>) -> String {
         "type_text" => input.type_text(s(args, "text")),
         "run_command" => Ok(crate::shell::run(s(args, "command"), std::time::Duration::from_secs(30)).summary()),
         "open" => crate::shell::open(s(args, "target")),
+        "launch_app" => crate::shell::launch_app(s(args, "name")),
         "notify" => crate::shell::notify(s(args, "title"), s(args, "body")),
         "screenshot" => screen::capture()
             .map(|shot| format!("Screenshot saved: {} ({}x{}).", shot.path.display(), shot.width, shot.height)),

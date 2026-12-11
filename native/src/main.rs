@@ -502,6 +502,23 @@ impl Jarvis {
             }
             return;
         }
+        if let Some(name) = text.strip_prefix("/app ") {
+            match shell::launch_app(name.trim()) {
+                Ok(message) => self.push(false, message, false),
+                Err(error) => self.push(false, error, true),
+            }
+            return;
+        }
+        if let Some(rest) = text.strip_prefix("/start ") {
+            let mut parts = rest.split_whitespace();
+            let program = parts.next().unwrap_or("").to_string();
+            let args: Vec<String> = parts.map(str::to_string).collect();
+            match shell::launch(&program, &args) {
+                Ok(message) => self.push(false, message, false),
+                Err(error) => self.push(false, error, true),
+            }
+            return;
+        }
         if let Some(rest) = text.strip_prefix("/notify ") {
             let (title, body) = match rest.split_once('|') {
                 Some((a, b)) => (a.trim(), b.trim()),
@@ -609,7 +626,7 @@ impl Jarvis {
         if text == "/status" {
             let s = &self.stats;
             let message = if s.ready() {
-                format!(
+                let mut line = format!(
                     "{} · {} · cpu {:.0}% · ram {:.1}/{:.1} GB · up {}",
                     s.host,
                     s.os,
@@ -617,7 +634,16 @@ impl Jarvis {
                     sys::gb(s.ram_used),
                     sys::gb(s.ram_total),
                     sys::uptime_text(s.uptime)
-                )
+                );
+                if !s.cpu_brand.is_empty() {
+                    line.push_str(&format!("\nCPU: {}", s.cpu_brand));
+                }
+                if s.gpus.is_empty() {
+                    line.push_str("\nGPU: none reported by the driver");
+                } else {
+                    line.push_str(&format!("\nGPU: {}", s.gpus.join(", ")));
+                }
+                line
             } else {
                 "stats not ready yet".to_string()
             };
@@ -1068,6 +1094,14 @@ impl Jarvis {
 
                 row(ui, "CORES", &self.stats.cores.to_string());
                 row(ui, "UPTIME", &sys::uptime_text(self.stats.uptime));
+                if !self.stats.cpu_brand.is_empty() {
+                    let brand = if self.stats.cpu_brand.chars().count() > 26 {
+                        format!("{}…", self.stats.cpu_brand.chars().take(25).collect::<String>())
+                    } else {
+                        self.stats.cpu_brand.clone()
+                    };
+                    ui.label(RichText::new(brand).size(9.5).color(DIM));
+                }
 
                 ui.add_space(12.0);
                 section_label(ui, "VOICE");
