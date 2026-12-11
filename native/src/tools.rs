@@ -129,7 +129,7 @@ pub fn definitions() -> Value {
             "parameters": { "type": "object", "properties": {} } } },
         { "type": "function", "function": {
             "name": "system_stats",
-            "description": "Read the live machine readout: host, OS, CPU load and model, RAM, GPU name, GPU load and video memory, and uptime. Use it for any question about this computer's current state.",
+            "description": "Read the live machine readout: host, OS, CPU load and model, RAM, GPU name, GPU load, video memory, each drive with its used and total space, and uptime. Use it for any question about this computer's current state.",
             "parameters": { "type": "object", "properties": {} } } },
         { "type": "function", "function": {
             "name": "web_search",

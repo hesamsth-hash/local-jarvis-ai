@@ -5,9 +5,17 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::Sender;
 use std::sync::{Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sysinfo::System;
+
+/// One drive, as the panel and `/status` show it.
+#[derive(Default, Clone)]
+pub struct Disk {
+    pub mount: String,
+    pub total: u64,
+    pub free: u64,
+}
 
 #[derive(Default)]
 pub struct Stats {
@@ -18,6 +26,7 @@ pub struct Stats {
     pub gpu_usage: f32,
     pub vram_used: u64,
     pub vram_total: u64,
+    pub disks: Vec<Disk>,
     pub ram_used: u64,
     pub ram_total: u64,
     pub cores: usize,
@@ -70,9 +79,20 @@ pub fn spawn(tx: Sender<Stats>) {
             watch_gpu();
         }
 
+        // Drives change slowly and listing them costs a walk of every volume, so
+        // they are read at startup and then once every ten seconds.
+        let mut disks = sysinfo::Disks::new_with_refreshed_list();
+        let mut disk_list = disk_info(&disks);
+        let mut disk_at = Instant::now();
+
         loop {
             system.refresh_cpu_usage();
             system.refresh_memory();
+            if disk_at.elapsed() > Duration::from_secs(10) {
+                disks.refresh();
+                disk_list = disk_info(&disks);
+                disk_at = Instant::now();
+            }
 
             let stats = Stats {
                 cpu: system.global_cpu_usage(),
@@ -81,6 +101,7 @@ pub fn spawn(tx: Sender<Stats>) {
                 gpu_usage: gpu_slot().lock().map(|s| s.0).unwrap_or(0.0),
                 vram_used: gpu_slot().lock().map(|s| s.1).unwrap_or(0),
                 vram_total,
+                disks: disk_list.clone(),
                 ram_used: system.used_memory(),
                 ram_total: system.total_memory(),
                 cores: system.cpus().len(),
@@ -137,6 +158,23 @@ fn video_adapters() -> Vec<String> {
         .collect()
 }
 
+/// The drives with a size, in mount order, at most six of them.
+fn disk_info(disks: &sysinfo::Disks) -> Vec<Disk> {
+    let mut out: Vec<Disk> = disks
+        .list()
+        .iter()
+        .filter(|disk| disk.total_space() > 0)
+        .map(|disk| Disk {
+            mount: disk.mount_point().display().to_string(),
+            total: disk.total_space(),
+            free: disk.available_space(),
+        })
+        .collect();
+    out.sort_by(|a, b| a.mount.cmp(&b.mount));
+    out.truncate(6);
+    out
+}
+
 static LATEST: OnceLock<Mutex<String>> = OnceLock::new();
 
 fn latest() -> &'static Mutex<String> {
@@ -177,6 +215,22 @@ pub fn summary(stats: &Stats) -> String {
             stats.gpus.join(", "),
             stats.gpu_usage
         ));
+    }
+    if !stats.disks.is_empty() {
+        let parts: Vec<String> = stats
+            .disks
+            .iter()
+            .take(4)
+            .map(|disk| {
+                format!(
+                    "{} {:.0}/{:.0} GB",
+                    disk.mount.trim_end_matches('\\'),
+                    gb(disk.total.saturating_sub(disk.free)),
+                    gb(disk.total)
+                )
+            })
+            .collect();
+        line.push_str(&format!("\nDISKS: {}", parts.join(" · ")));
     }
     line
 }

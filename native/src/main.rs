@@ -1135,6 +1135,11 @@ impl Jarvis {
 
                 row(ui, "CORES", &self.stats.cores.to_string());
                 row(ui, "UPTIME", &sys::uptime_text(self.stats.uptime));
+                for disk in self.stats.disks.iter().take(3) {
+                    let label = disk.mount.trim_end_matches('\\').to_string();
+                    let used = sys::gb(disk.total.saturating_sub(disk.free));
+                    row(ui, &label, &format!("{used:.0}/{:.0} GB", sys::gb(disk.total)));
+                }
                 if !self.stats.cpu_brand.is_empty() {
                     let brand = if self.stats.cpu_brand.chars().count() > 26 {
                         format!("{}…", self.stats.cpu_brand.chars().take(25).collect::<String>())
