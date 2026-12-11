@@ -214,6 +214,9 @@ struct Jarvis {
     born: f64,
     /// Grab keyboard focus on the next frame (startup).
     want_focus: bool,
+    /// True while this window has the keyboard, so a return to it can take the
+    /// caret back instead of leaving the first keystroke nowhere.
+    focus_seen: bool,
 }
 
 impl Jarvis {
@@ -301,6 +304,7 @@ impl Jarvis {
             wake_busy: false,
             born: cc.egui_ctx.input(|i| i.time),
             want_focus: true,
+            focus_seen: true,
         }
     }
 
@@ -816,6 +820,14 @@ impl Jarvis {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
+        // Another window taking the keyboard (an app we just started, a dialog)
+        // drops the caret from the input box. Take it back on the way in.
+        let focused = ctx.input(|i| i.focused);
+        if focused && !self.focus_seen {
+            self.want_focus = true;
+        }
+        self.focus_seen = focused;
+
         while let Ok(stats) = self.stats_rx.try_recv() {
             self.stats = stats;
         }

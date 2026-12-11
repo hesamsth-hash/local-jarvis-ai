@@ -192,14 +192,62 @@ pub fn launch_app(name: &str) -> Result<String, String> {
         "steam" => vec!["steam"],
         other => vec![other],
     };
-    let mut last = String::new();
     for candidate in candidates {
-        match open(candidate) {
-            Ok(_) => return Ok(format!("Launched {candidate}.")),
-            Err(error) => last = error,
+        if let Ok(message) = start_program(candidate, &[]) {
+            return Ok(message);
         }
     }
-    Err(format!("Couldn't launch \"{name}\" ({last})"))
+    Err(format!("Couldn't launch \"{name}\" - no program by that name was found."))
+}
+
+/// The program behind a bare name, the way `start` finds it: the App Paths keys
+/// in the registry. Chrome, Edge, Calc and Spotify live there, not on PATH.
+fn app_path(name: &str) -> Option<std::path::PathBuf> {
+    for hive in ["HKLM", "HKCU"] {
+        let key = format!(
+            "{hive}\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\{name}.exe"
+        );
+        let out = run(&format!("reg query \"{key}\" /ve"), Duration::from_secs(5));
+        if !out.ok {
+            continue;
+        }
+        if let Some(value) = out.stdout.lines().find(|line| line.contains("REG_SZ")) {
+            if let Some(path) = value.split("REG_SZ").nth(1) {
+                let path = path.trim().trim_matches('"').to_string();
+                if !path.is_empty() {
+                    return Some(std::path::PathBuf::from(path));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Start a program and return at once. Nothing here goes through `start`, so a
+/// name that doesn't exist is an error instead of a Windows dialog box.
+fn start_program(name: &str, args: &[String]) -> Result<String, String> {
+    let mut direct = Command::new(name);
+    direct.args(args);
+    direct
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Ok(child) = direct.spawn() {
+        return Ok(format!("Launched {name} (PID {}).", child.id()));
+    }
+    let Some(path) = app_path(name) else {
+        return Err(format!("No program called {name} was found."));
+    };
+    let mut indirect = Command::new(&path);
+    indirect.args(args);
+    indirect
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    match indirect.spawn() {
+        Ok(child) => Ok(format!("Launched {name} (PID {}).", child.id())),
+        Err(error) => Err(format!("Couldn't start {} ({error})", path.display())),
+    }
 }
 
 /// The Tauri `execute_command` command: run the program directly, and fall back
@@ -217,17 +265,7 @@ pub fn launch(command: &str, args: &[String]) -> Result<String, String> {
         .stderr(Stdio::null());
     match direct.spawn() {
         Ok(child) => Ok(format!("Launched {command} (PID {}).", child.id())),
-        Err(_) => {
-            let mut line = command.to_string();
-            for arg in args {
-                line.push(' ');
-                line.push_str(arg);
-            }
-            match open(&line) {
-                Ok(_) => Ok(format!("Launched {command} through the shell.")),
-                Err(error) => Err(format!("Couldn't launch {command} ({error})")),
-            }
-        }
+        Err(_) => start_program(command, args),
     }
 }
 
