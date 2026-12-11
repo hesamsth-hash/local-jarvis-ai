@@ -42,7 +42,7 @@ pub fn spawn(tx: Sender<Stats>) {
             .map(|cpu| cpu.brand().trim().to_string())
             .unwrap_or_default();
         let components = sysinfo::Components::new_with_refreshed_list();
-        let gpus: Vec<String> = components
+        let mut gpus: Vec<String> = components
             .list()
             .iter()
             .filter_map(|component| {
@@ -54,6 +54,10 @@ pub fn spawn(tx: Sender<Stats>) {
                 }
             })
             .collect();
+        // Sensor names are often absent; the driver list never is.
+        if gpus.is_empty() {
+            gpus = video_adapters();
+        }
 
         loop {
             system.refresh_cpu_usage();
@@ -76,6 +80,21 @@ pub fn spawn(tx: Sender<Stats>) {
             thread::sleep(Duration::from_millis(1000));
         }
     });
+}
+
+/// The graphics adapters, straight from Windows, for machines whose sensors do
+/// not list one. One call at startup, on the stats thread, never in the UI.
+fn video_adapters() -> Vec<String> {
+    let out = crate::shell::run(
+        "powershell -NoProfile -Command \"Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name\"",
+        Duration::from_secs(15),
+    );
+    out.stdout
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 pub fn gb(bytes: u64) -> f32 {
