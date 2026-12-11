@@ -182,6 +182,16 @@ pub fn search(query: &str) -> Result<String, String> {
     Err("No answer found. The internet may be down, or the search service refused the request.".to_string())
 }
 
+/// Whole degrees, without the "-0" that rounding a value like -0.4 gives.
+fn degrees(value: f64) -> f64 {
+    let rounded = value.round();
+    if rounded == 0.0 {
+        0.0
+    } else {
+        rounded
+    }
+}
+
 fn weather_word(code: i64) -> &'static str {
     match code {
         0 => "clear sky",
@@ -257,13 +267,17 @@ pub fn weather(place: &str) -> Result<String, String> {
     }
     out.push_str(&format!(": {}", weather_word(code)));
     if let Some(value) = temperature {
-        out.push_str(&format!(", {value:.0} °C"));
+        out.push_str(&format!(", {:.0} °C", degrees(value)));
     }
     if let Some(value) = feels {
-        out.push_str(&format!(" (feels like {value:.0} °C)"));
+        out.push_str(&format!(" (feels like {:.0} °C)", degrees(value)));
     }
     if let (Some(high), Some(low)) = (high, low) {
-        out.push_str(&format!("\nToday: {low:.0} to {high:.0} °C"));
+        out.push_str(&format!(
+            "\nToday: {:.0} to {:.0} °C",
+            degrees(low),
+            degrees(high)
+        ));
     }
     if let Some(value) = humidity {
         out.push_str(&format!(" · humidity {value:.0}%"));
