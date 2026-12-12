@@ -241,6 +241,9 @@ impl Jarvis {
         // What the console remembered: its own settings, and the conversation.
         let settings = store::Settings::load();
         let speech_on = settings.speech_on;
+        if let Some(speed) = settings.speed {
+            tts::set_speed(speed);
+        }
         let mut brain = brain::LlmConfig::from_env();
         if let Some(url) = &settings.llm_url {
             brain.url = url.clone();
@@ -677,6 +680,27 @@ impl Jarvis {
             match files::write(&format!("transcript-{stamp}.md"), &body) {
                 Ok(message) => self.push(false, message, false),
                 Err(error) => self.push(false, error, true),
+            }
+            return;
+        }
+        if text == "/speed" || text.starts_with("/speed ") {
+            let rest = text.trim_start_matches("/speed").trim();
+            if rest.is_empty() {
+                self.push(
+                    false,
+                    format!(
+                        "Speech speed is {:.2}. 1.00 is normal, less is faster (0.50 is the floor).\nTry /speed 0.75 for quick, /speed 1.15 for slow.",
+                        tts::speed()
+                    ),
+                    false,
+                );
+            } else if let Ok(value) = rest.parse::<f32>() {
+                let set = tts::set_speed(value);
+                self.settings.speed = Some(set);
+                self.settings.save();
+                self.push(false, format!("Speech speed is now {set:.2}."), false);
+            } else {
+                self.push(false, "Give a number, for example /speed 0.8".to_string(), true);
             }
             return;
         }
@@ -1187,7 +1211,7 @@ impl Jarvis {
                 let speak = if !self.speaker.available() {
                     "not supported here".to_string()
                 } else if self.speech_on {
-                    self.speaker.label().to_string()
+                    format!("{} · {:.2}x", self.speaker.label(), tts::speed())
                 } else {
                     "muted".to_string()
                 };
@@ -1239,7 +1263,7 @@ impl Jarvis {
 
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.label(
-                        RichText::new("Ctrl+Space talk · /look · /status · /search · /weather · /app · /ls · /read · /write · /remember · /remind · /export · ENTER send · ESC quits")
+                        RichText::new("Ctrl+Space talk · /look · /status · /speed · /search · /weather · /app · /ls · /cp · /cut · /read · /write · /remember · /remind · /export · ENTER send · ESC quits")
                             .size(9.0)
                             .color(DIM)
                             .monospace(),

@@ -11,6 +11,10 @@
 //   Defaults: %USERPROFILE%\.jarvis\piper\piper.exe
 //             %USERPROFILE%\.jarvis\models\en_US-lessac-medium.onnx  (male)
 //             %USERPROFILE%\.jarvis\models\en_US-ljspeech-medium.onnx  (older)
+//             length_scale 0.85 — a little faster than normal, the way JARVIS talks
+//
+// The speed can be changed while the console runs, with `/speed 0.8` for
+// example. The warm Piper is restarted so the new speed takes effect at once.
 //
 // Install all of it with one command:
 //   powershell -ExecutionPolicy Bypass -File native\setup-voice.ps1
@@ -27,7 +31,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
@@ -39,12 +43,11 @@ use std::time::{Duration, Instant};
 // seconds — but a real hang still gets killed.
 const PIPER_TIMEOUT: Duration = Duration::from_secs(180);
 
+/// How long Piper takes over each phoneme: 1.0 is its own pace, less is faster.
+const DEFAULT_SPEED: f32 = 0.85;
+
 enum Engine {
-    Piper {
-        exe: PathBuf,
-        voice: PathBuf,
-        length_scale: f32,
-    },
+    Piper { exe: PathBuf, voice: PathBuf },
     Sapi,
 }
 
@@ -85,11 +88,7 @@ impl Speaker {
             // Load the voice now, while the console is still drawing, so even the
             // first answer skips the seconds the load costs.
             let mut warm = match &engine {
-                Engine::Piper {
-                    exe,
-                    voice,
-                    length_scale,
-                } => Warm::start(exe, voice, *length_scale),
+                Engine::Piper { exe, voice } => Warm::start(exe, voice, speed()),
                 Engine::Sapi => None,
             };
             while let Ok((text, queued_at)) = job_rx.recv() {
@@ -159,11 +158,7 @@ fn detect() -> Option<Engine> {
 fn piper() -> Option<Option<Engine>> {
     let exe = piper_exe()?;
     let voice = piper_voice()?;
-    Some(Some(Engine::Piper {
-        exe,
-        voice,
-        length_scale: length_scale(),
-    }))
+    Some(Some(Engine::Piper { exe, voice }))
 }
 
 fn home() -> Option<PathBuf> {
@@ -262,7 +257,7 @@ pub fn report() -> String {
              en_US-ljspeech-medium.onnx)",
         ),
     }
-    out.push_str(&format!("\nlength_scale {:.2}", length_scale()));
+    out.push_str(&format!("\nlength_scale {:.2}", speed()));
     out
 }
 
@@ -294,13 +289,33 @@ pub fn self_test() -> String {
     out
 }
 
-fn length_scale() -> f32 {
-    std::env::var("JARVIS_PIPER_LENGTH_SCALE")
+/// The speaking speed: 1.0 is Piper's own pace, less is faster. The environment
+/// wins, so a script can override it; `/speed` sets the value used otherwise.
+pub fn speed() -> f32 {
+    if let Some(value) = std::env::var("JARVIS_PIPER_LENGTH_SCALE")
         .ok()
         .and_then(|value| value.trim().parse::<f32>().ok())
-        .map(|value| value.clamp(0.5, 2.0))
-        .unwrap_or(1.0)
+    {
+        return value.clamp(0.5, 2.0);
+    }
+    let bits = SPEED.load(Ordering::Relaxed);
+    if bits == 0 {
+        DEFAULT_SPEED
+    } else {
+        f32::from_bits(bits).clamp(0.5, 2.0)
+    }
 }
+
+/// Set the speed for later replies; clamped to a pace Piper can speak.
+pub fn set_speed(value: f32) -> f32 {
+    let value = value.clamp(0.5, 2.0);
+    SPEED.store(value.to_bits(), Ordering::Relaxed);
+    value
+}
+
+/// Zero means "not set yet"; a stored f32 could be 0.0 only if it was set so,
+/// and the clamp keeps every real value away from it.
+static SPEED: AtomicU32 = AtomicU32::new(0);
 
 /// Bumped by `Speaker::stop`. A line captures the value before it is spoken,
 /// so a stop in the middle of a reply ends that reply and nothing after it.
@@ -325,12 +340,9 @@ fn speak(engine: &Engine, text: &str, gen: u64, warm: &mut Option<Warm>) {
     }
 
     match engine {
-        Engine::Piper {
-            exe,
-            voice,
-            length_scale,
-        } => {
-            if speak_warm(exe, voice, *length_scale, line, warm, gen) {
+        Engine::Piper { exe, voice } => {
+            let speed = speed();
+            if speak_warm(exe, voice, speed, line, warm, gen) {
                 return;
             }
             if cancelled(gen) {
@@ -338,7 +350,7 @@ fn speak(engine: &Engine, text: &str, gen: u64, warm: &mut Option<Warm>) {
                 return;
             }
             eprintln!("speech: warm Piper unavailable, synthesizing one-shot");
-            if !speak_piper(exe, voice, *length_scale, line) && !cancelled(gen) {
+            if !speak_piper(exe, voice, speed, line) && !cancelled(gen) {
                 speak_sapi(line);
             }
         }
@@ -358,19 +370,21 @@ struct Warm {
     child: Child,
     stdin: ChildStdin,
     seq: u64,
+    /// The pace this process was started with; a change needs a new process.
+    speed: f32,
 }
 
 impl Warm {
-    fn start(exe: &Path, voice: &Path, length_scale: f32) -> Option<Self> {
+    fn start(exe: &Path, voice: &Path, speed: f32) -> Option<Self> {
         let mut command = Command::new(exe);
         command
             .arg("-m")
             .arg(voice)
             .arg("--json-input")
             .arg("--length_scale")
-            .arg(format!("{length_scale:.2}"))
+            .arg(format!("{speed:.2}"))
             .arg("--sentence_silence")
-            .arg("0.15")
+            .arg("0.1")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
@@ -408,6 +422,7 @@ impl Warm {
             child,
             stdin,
             seq: 0,
+            speed,
         })
     }
 
@@ -459,13 +474,17 @@ impl Drop for Warm {
 fn speak_warm(
     exe: &Path,
     voice: &Path,
-    length_scale: f32,
+    speed: f32,
     text: &str,
     warm: &mut Option<Warm>,
     gen: u64,
 ) -> bool {
+    // A speed change takes effect at once: the old process used the old pace.
+    if warm.as_ref().is_some_and(|process| process.speed != speed) {
+        *warm = None;
+    }
     if warm.is_none() {
-        *warm = Warm::start(exe, voice, length_scale);
+        *warm = Warm::start(exe, voice, speed);
     }
     if warm.as_mut().is_some_and(|process| process.say(text, gen)) {
         return true;
@@ -476,7 +495,7 @@ fn speak_warm(
         return true;
     }
     // Died or wedged: one fresh process, then let the caller fall back.
-    *warm = Warm::start(exe, voice, length_scale);
+    *warm = Warm::start(exe, voice, speed);
     let ok = warm.as_mut().is_some_and(|process| process.say(text, gen));
     if !ok {
         *warm = None;
@@ -546,7 +565,7 @@ fn json_string(text: &str) -> String {
 }
 
 /// Returns true only when Piper produced a wav and it was played.
-fn speak_piper(exe: &Path, voice: &Path, length_scale: f32, text: &str) -> bool {
+fn speak_piper(exe: &Path, voice: &Path, speed: f32, text: &str) -> bool {
     let wav = std::env::temp_dir().join(format!("jarvis-speech-{}.wav", std::process::id()));
     let _ = std::fs::remove_file(&wav);
 
@@ -557,9 +576,9 @@ fn speak_piper(exe: &Path, voice: &Path, length_scale: f32, text: &str) -> bool 
         .arg("-f")
         .arg(&wav)
         .arg("--length_scale")
-        .arg(format!("{length_scale:.2}"))
+        .arg(format!("{speed:.2}"))
         .arg("--sentence_silence")
-        .arg("0.15")
+        .arg("0.1")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
@@ -646,7 +665,7 @@ fn speak_sapi(text: &str) {
     let script = format!(
         "Add-Type -AssemblyName System.Speech; \
          $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; \
-         $s.Rate = 1; $s.Volume = 100; $s.Speak('{escaped}')"
+         $s.Rate = 3; $s.Volume = 100; $s.Speak('{escaped}')"
     );
     powershell(&script);
 }

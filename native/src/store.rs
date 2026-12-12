@@ -55,6 +55,8 @@ pub struct Settings {
     pub llm_model: Option<String>,
     /// Optional bearer token for the brain (Hermes Agent, locked KoboldCpp).
     pub llm_key: Option<String>,
+    /// Piper's speaking speed: 1.0 normal, less is faster.
+    pub speed: Option<f32>,
 }
 
 impl Settings {
@@ -72,6 +74,7 @@ impl Settings {
         settings.llm_url = text_field(&value, "llm_url");
         settings.llm_model = text_field(&value, "llm_model");
         settings.llm_key = text_field(&value, "llm_key");
+        settings.speed = value.get("speed").and_then(Value::as_f64).map(|v| v as f32);
         settings
     }
 
@@ -84,6 +87,7 @@ impl Settings {
                 "llm_url": self.llm_url,
                 "llm_model": self.llm_model,
                 "llm_key": self.llm_key,
+                "speed": self.speed,
             }),
         );
     }
