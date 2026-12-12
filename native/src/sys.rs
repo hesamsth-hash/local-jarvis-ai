@@ -58,7 +58,7 @@ pub fn spawn(tx: Sender<Stats>) {
             .map(|cpu| cpu.brand().trim().to_string())
             .unwrap_or_default();
         let components = sysinfo::Components::new_with_refreshed_list();
-        let mut gpus: Vec<String> = components
+        let sensor_gpus: Vec<String> = components
             .list()
             .iter()
             .filter_map(|component| {
@@ -70,17 +70,32 @@ pub fn spawn(tx: Sender<Stats>) {
                 }
             })
             .collect();
+
+        // Each Windows call costs a few seconds when it is cold, and the three
+        // do not depend on one another, so they run at the same time. This is
+        // what makes the very first `/status` quick.
+        let (adapters, vram_total, sample) = thread::scope(|scope| {
+            let adapters = scope.spawn(video_adapters);
+            let vram = scope.spawn(video_memory);
+            let gpu = scope.spawn(gpu_once);
+            (
+                adapters.join().unwrap_or_default(),
+                vram.join().unwrap_or(0),
+                gpu.join().ok().flatten(),
+            )
+        });
         // Sensor names are often absent; the driver list never is.
+        let mut gpus = sensor_gpus;
         if gpus.is_empty() {
-            gpus = video_adapters();
+            gpus = adapters;
         }
-        let vram_total = if gpus.is_empty() { 0 } else { video_memory() };
+        let vram_total = if gpus.is_empty() { 0 } else { vram_total };
         if !gpus.is_empty() {
             // One sample now, so even the first `/status` carries real numbers
             // instead of the zero the slot starts with.
-            if let Some((usage, used)) = gpu_once() {
+            if let Some(sample) = sample {
                 if let Ok(mut slot) = gpu_slot().lock() {
-                    *slot = (usage, used);
+                    *slot = sample;
                 }
             }
             watch_gpu();
