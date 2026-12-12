@@ -244,11 +244,27 @@ pub fn summary(stats: &Stats) -> String {
 
 /// The newest readout, already formatted, for a tool call.
 pub fn last_summary() -> String {
-    let text = latest().lock().map(|slot| slot.clone()).unwrap_or_default();
-    if text.is_empty() {
-        "The machine readout is not ready yet.".to_string()
-    } else {
-        text
+    wait_summary(Duration::from_secs(4))
+}
+
+/// The newest readout, but if the machine has only just started, wait a moment
+/// for the first one instead of saying "not ready". The first readout is slow
+/// because the disk and GPU numbers are read then.
+pub fn wait_summary(timeout: Duration) -> String {
+    let until = Instant::now() + timeout;
+    loop {
+        let text = latest().lock().map(|slot| slot.clone()).unwrap_or_default();
+        if !text.is_empty() && text != "stats not ready yet" {
+            return text;
+        }
+        if Instant::now() >= until {
+            return if text.is_empty() {
+                "The machine readout is not ready yet.".to_string()
+            } else {
+                text
+            };
+        }
+        thread::sleep(Duration::from_millis(100));
     }
 }
 
@@ -259,9 +275,6 @@ fn gpu_slot() -> &'static Mutex<(f32, u64)> {
     GPU.get_or_init(|| Mutex::new((0.0, 0)))
 }
 
-/// One PowerShell process stays alive and prints a line every two seconds. A
-/// fresh process each time costs a second of startup for a number that changes
-/// every tick, and the first counter read is the slow one.
 /// The PowerShell that prints `usage;used` once.
 fn gpu_script() -> &'static str {
     concat!(
@@ -288,6 +301,9 @@ fn gpu_once() -> Option<(f32, u64)> {
     text.lines().find_map(parse_sample)
 }
 
+/// One PowerShell process stays alive and prints a line every two seconds. A
+/// fresh process each time costs a second of startup for a number that changes
+/// every tick, and the first counter read is the slow one.
 fn watch_gpu() {
     thread::spawn(|| loop {
         let script = format!("while ($true) {{ {}; Start-Sleep -Seconds 2 }}", gpu_script());

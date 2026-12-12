@@ -681,8 +681,17 @@ impl Jarvis {
             return;
         }
         if text == "/status" {
-            let message = sys::summary(&self.stats);
-            self.push(false, message, false);
+            if self.stats.ready() {
+                let message = sys::summary(&self.stats);
+                self.push(false, message, false);
+            } else {
+                // The first readout needs a few seconds; wait on a thread so the
+                // window keeps drawing, and print real numbers when they arrive.
+                let tx = self.local_tx.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(Ok(sys::wait_summary(Duration::from_secs(15))));
+                });
+            }
             return;
         }
         // --- input simulation (ported from the Tauri commands) ---
