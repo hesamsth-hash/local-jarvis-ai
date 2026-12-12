@@ -1148,13 +1148,14 @@ impl Jarvis {
                     let gpu = self.stats.gpu_usage.clamp(0.0, 100.0);
                     meter(ui, "GPU", &format!("{gpu:.0}%"), gpu / 100.0);
                     if self.stats.vram_total > 0 {
-                        let used = self.stats.vram_used as f32 / self.stats.vram_total as f32;
+                        let vram_used = self.stats.vram_used.min(self.stats.vram_total);
+                        let used = vram_used as f32 / self.stats.vram_total as f32;
                         meter(
                             ui,
                             "VRAM",
                             &format!(
                                 "{:.1} / {:.1} GB",
-                                sys::gb(self.stats.vram_used),
+                                sys::gb(vram_used),
                                 sys::gb(self.stats.vram_total)
                             ),
                             used.clamp(0.0, 1.0),

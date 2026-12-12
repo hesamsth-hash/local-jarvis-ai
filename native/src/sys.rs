@@ -209,11 +209,13 @@ pub fn summary(stats: &Stats) -> String {
     if stats.gpus.is_empty() {
         line.push_str("\nGPU: none reported by the driver");
     } else if stats.vram_total > 0 {
+        // A counter can over-read for a moment at startup; never show more used
+        // than the card holds.
         line.push_str(&format!(
             "\nGPU: {} · {:.0}% · {:.1}/{:.1} GB vram",
             stats.gpus.join(", "),
             stats.gpu_usage,
-            gb(stats.vram_used),
+            gb(stats.vram_used.min(stats.vram_total)),
             gb(stats.vram_total)
         ));
     } else {
@@ -343,9 +345,17 @@ fn watch_gpu() {
 }
 
 /// Video memory on the main adapter, in bytes. Read once at startup.
+///
+/// `Win32_VideoController.AdapterRAM` is a 32-bit field, so Windows reports 4 GB
+/// for a bigger card; `HardwareInformation.qwMemorySize` in the display driver
+/// key keeps the real size. The old value stays as a fallback.
 fn video_memory() -> u64 {
     let text = powershell(
-        "[int64](Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Measure-Object AdapterRAM -Maximum).Maximum",
+        "$k = 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0*'; \
+         $q = (Get-ItemProperty -Path $k -Name 'HardwareInformation.qwMemorySize' -ErrorAction SilentlyContinue | \
+         Measure-Object 'HardwareInformation.qwMemorySize' -Maximum).Maximum; \
+         if (-not $q) { $q = (Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Measure-Object AdapterRAM -Maximum).Maximum }; \
+         [int64]$q",
     );
     text.trim().parse().unwrap_or(0)
 }
