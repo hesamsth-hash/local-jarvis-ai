@@ -42,6 +42,11 @@ fn resolve(path: &str) -> Result<PathBuf, String> {
 /// Places a wrong finger can erase a system with; refused even by an absolute
 /// path.
 fn protected(path: &Path) -> bool {
+    // The JARVIS file folder sits under the user profile, so it must stay
+    // usable even though the profile itself is guarded.
+    if path.starts_with(root()) {
+        return false;
+    }
     let text = path.display().to_string().to_lowercase();
     // Drop the drive letter, so C:/Windows and D:/Windows compare the same.
     let tail = match text.split_once(":\\") {
