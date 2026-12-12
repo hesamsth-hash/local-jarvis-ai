@@ -1,8 +1,8 @@
 // The two internet tools: a web search and a weather report.
 //
-// Both need outbound HTTPS, which the brain client does not do — it speaks plain
-// HTTP to a local model. Rather than add a TLS crate, the requests go through
-// curl.exe, which ships with Windows 10 and later:
+// Both need outbound HTTPS. Rather than add a TLS crate, the requests go through
+// curl.exe, which ships with Windows 10 and later — the same way the brain client
+// reaches a cloud brain:
 //
 //   web search   api.duckduckgo.com (instant answer), then en.wikipedia.org
 //   weather      geocoding-api.open-meteo.com and api.open-meteo.com

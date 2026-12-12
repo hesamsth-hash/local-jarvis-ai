@@ -1,14 +1,16 @@
-// Local brain client — plain HTTP/1.1 over std::net.
+// Brain client — the OpenAI-compatible /v1/chat/completions shape.
 //
-// The web build reached the model through fetch(); a native app has no fetch,
-// and pulling in reqwest + TLS for a 127.0.0.1 call would add megabytes and a
-// whole dependency tree for nothing. This speaks the OpenAI-compatible
-// /v1/chat/completions shape that Ollama, llama.cpp, KoboldCpp and LM Studio
-// all serve locally. No network library, no async runtime.
+// A local model (Ollama, llama.cpp, KoboldCpp, LM Studio) is reached over plain
+// HTTP/1.1 through std::net: one host on this machine, no TLS crate, no async
+// runtime. A cloud brain needs HTTPS, so those requests go through curl.exe,
+// which ships with Windows 10 and later — the same trick web.rs uses. The shapes
+// are the same either way, because every large provider also serves the
+// OpenAI-compatible route.
 
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 pub const SYSTEM: &str = "You are JARVIS, a terse, precise desktop assistant running \
@@ -32,20 +34,115 @@ impl LlmConfig {
             url: std::env::var("JARVIS_LLM_URL")
                 .unwrap_or_else(|_| "http://127.0.0.1:11434/v1/chat/completions".to_string()),
             model: std::env::var("JARVIS_LLM_MODEL").unwrap_or_else(|_| "llama3.2".to_string()),
-            key: std::env::var("JARVIS_LLM_KEY")
-                .ok()
-                .map(|k| k.trim().to_string())
-                .filter(|k| !k.is_empty()),
+            key: env_key(),
         }
     }
 
-    /// "host:port/path" for the status line, without leaking a token if the
-    /// user pasted one into the URL.
+    /// "host · model" for the status line, without leaking a token if the user
+    /// pasted one into the URL.
     pub fn display(&self) -> String {
         let no_scheme = self.url.split("://").last().unwrap_or(&self.url);
         let host = no_scheme.split('/').next().unwrap_or(no_scheme);
         format!("{host} · {}", self.model)
     }
+}
+
+/// The key from the environment. `JARVIS_LLM_KEY` wins, then the usual name of
+/// each provider, so a key set for one of them is picked up without copying.
+fn env_key() -> Option<String> {
+    const NAMES: [&str; 8] = [
+        "JARVIS_LLM_KEY",
+        "OPENAI_API_KEY",
+        "GROQ_API_KEY",
+        "GEMINI_API_KEY",
+        "OPENROUTER_API_KEY",
+        "DEEPSEEK_API_KEY",
+        "MISTRAL_API_KEY",
+        "XAI_API_KEY",
+    ];
+    NAMES.iter().find_map(|name| {
+        std::env::var(name)
+            .ok()
+            .map(|key| key.trim().to_string())
+            .filter(|key| !key.is_empty())
+    })
+}
+
+/// A brain the console can switch to with `/brain <name>`. Every one of them
+/// serves the same OpenAI-compatible shape, so only the address, the model and
+/// the key name differ.
+pub struct Provider {
+    pub name: &'static str,
+    pub url: &'static str,
+    pub model: &'static str,
+    /// The environment variable the provider's own docs use; empty means none.
+    pub key_env: &'static str,
+    pub note: &'static str,
+}
+
+pub const PROVIDERS: &[Provider] = &[
+    Provider {
+        name: "local",
+        url: "http://127.0.0.1:5001/v1/chat/completions",
+        model: "local",
+        key_env: "JARVIS_LLM_KEY",
+        note: "KoboldCpp on this machine (llama.cpp wants :8080)",
+    },
+    Provider {
+        name: "ollama",
+        url: "http://127.0.0.1:11434/v1/chat/completions",
+        model: "llama3.2",
+        key_env: "",
+        note: "Ollama on this machine, no key",
+    },
+    Provider {
+        name: "openai",
+        url: "https://api.openai.com/v1/chat/completions",
+        model: "gpt-6.1-terra",
+        key_env: "OPENAI_API_KEY",
+        note: "paid, key from platform.openai.com",
+    },
+    Provider {
+        name: "groq",
+        url: "https://api.groq.com/openai/v1/chat/completions",
+        model: "openai/gpt-oss-120b",
+        key_env: "GROQ_API_KEY",
+        note: "free tier, very fast",
+    },
+    Provider {
+        name: "gemini",
+        url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+        model: "gemini-3.5-flash-lite",
+        key_env: "GEMINI_API_KEY",
+        note: "free tier, key from aistudio.google.com",
+    },
+    Provider {
+        name: "openrouter",
+        url: "https://openrouter.ai/api/v1/chat/completions",
+        model: "google/gemma-4-31b-it:free",
+        key_env: "OPENROUTER_API_KEY",
+        note: "one key for many models, some free",
+    },
+    Provider {
+        name: "deepseek",
+        url: "https://api.deepseek.com/chat/completions",
+        model: "deepseek-chat",
+        key_env: "DEEPSEEK_API_KEY",
+        note: "cheap, good at code",
+    },
+    Provider {
+        name: "mistral",
+        url: "https://api.mistral.ai/v1/chat/completions",
+        model: "mistral-small-latest",
+        key_env: "MISTRAL_API_KEY",
+        note: "free tier, key from console.mistral.ai",
+    },
+];
+
+pub fn provider(name: &str) -> Option<&'static Provider> {
+    PROVIDERS
+        .iter()
+        .find(|provider| provider.name.eq_ignore_ascii_case(name))
 }
 
 /// One tool call requested by the model.
@@ -228,9 +325,12 @@ fn http_sse(
     key: Option<&str>,
     on_event: &mut dyn FnMut(&str),
 ) -> Result<SseOutcome, String> {
+    if url.starts_with("https://") {
+        return curl_sse(url, body, key, on_event);
+    }
     let rest = url
         .strip_prefix("http://")
-        .ok_or_else(|| "Only http:// endpoints are supported — point JARVIS at a local brain.".to_string())?;
+        .ok_or_else(|| "That endpoint must start with http:// or https://.".to_string())?;
     let (authority, path) = match rest.find('/') {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),
@@ -563,9 +663,12 @@ fn truncate(text: &str, max: usize) -> String {
 }
 
 fn http_post(url: &str, body: &str, key: Option<&str>) -> Result<Vec<u8>, String> {
+    if url.starts_with("https://") {
+        return curl_post(url, body, key);
+    }
     let rest = url
         .strip_prefix("http://")
-        .ok_or_else(|| "Only http:// endpoints are supported — point JARVIS at a local brain.".to_string())?;
+        .ok_or_else(|| "That endpoint must start with http:// or https://.".to_string())?;
 
     let (authority, path) = match rest.find('/') {
         Some(i) => (&rest[..i], &rest[i..]),
@@ -624,6 +727,118 @@ fn http_post(url: &str, body: &str, key: Option<&str>) -> Result<Vec<u8>, String
         ));
     }
     Ok(body_bytes)
+}
+
+// ---------------- cloud brains, through curl ----------------
+
+/// A curl POST ready to go: the body goes in on stdin, so no shell quoting can
+/// touch it. `--fail-with-body` keeps the provider's own error text, which is
+/// what the user needs to see for a bad key or a wrong model name.
+fn curl_post_command(url: &str, key: Option<&str>, accept: &str) -> Command {
+    let mut command = Command::new("curl.exe");
+    command.args([
+        "-sS",
+        "-N",
+        "--fail-with-body",
+        "--connect-timeout",
+        "15",
+        "--max-time",
+        "900",
+        "-X",
+        "POST",
+        url,
+        "-H",
+        "Content-Type: application/json",
+        "-H",
+        accept,
+    ]);
+    if let Some(key) = key {
+        command.args(["-H", &format!("Authorization: Bearer {key}")]);
+    }
+    command.args(["--data-binary", "@-"]);
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    command
+}
+
+/// An https stream: curl prints the `data:` lines as they arrive, and they are
+/// fed to the same line parser a local server's bytes go through.
+fn curl_sse(
+    url: &str,
+    body: &str,
+    key: Option<&str>,
+    on_event: &mut dyn FnMut(&str),
+) -> Result<SseOutcome, String> {
+    let mut command = curl_post_command(url, key, "Accept: text/event-stream");
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("curl is missing, so a cloud brain can't be reached ({e})."))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(body.as_bytes());
+    }
+
+    let mut streamed = false;
+    let mut plain: Vec<u8> = Vec::new();
+    let mut line: Vec<u8> = Vec::new();
+    let mut done = false;
+    if let Some(stdout) = child.stdout.take() {
+        for chunk in BufReader::new(stdout).split(b'\n').map_while(Result::ok) {
+            if done {
+                continue;
+            }
+            let mut feed = chunk.clone();
+            feed.push(b'\n');
+            if feed.starts_with(b"data:") {
+                streamed = true;
+                done = feed_lines(&feed, &mut line, on_event);
+            } else if !streamed && !feed.trim_ascii().is_empty() {
+                // A plain JSON answer, or the error text of a refusal.
+                plain.extend_from_slice(&feed);
+            }
+        }
+    }
+    let mut noise = String::new();
+    if let Some(mut stderr) = child.stderr.take() {
+        let _ = stderr.read_to_string(&mut noise);
+    }
+    let status = child.wait().map_err(|e| format!("curl failed ({e})"))?;
+    if !status.success() {
+        let text = String::from_utf8_lossy(&plain).to_string();
+        let text = if text.trim().is_empty() { noise } else { text };
+        return Err(format!("The brain refused the request: {}", truncate(&text, 220)));
+    }
+    if streamed || plain.trim_ascii().is_empty() {
+        return Ok(SseOutcome::Streamed);
+    }
+    Ok(SseOutcome::Plain(plain))
+}
+
+/// An https request answered with ordinary JSON: the whole body at once.
+fn curl_post(url: &str, body: &str, key: Option<&str>) -> Result<Vec<u8>, String> {
+    let mut command = curl_post_command(url, key, "Accept: application/json");
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("curl is missing, so a cloud brain can't be reached ({e})."))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(body.as_bytes());
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("curl failed ({e})"))?;
+    let text = String::from_utf8_lossy(&output.stdout).to_string();
+    if !output.status.success() {
+        let noise = String::from_utf8_lossy(&output.stderr).to_string();
+        let text = if text.trim().is_empty() { noise } else { text };
+        return Err(format!("The brain refused the request: {}", truncate(&text, 220)));
+    }
+    Ok(output.stdout)
 }
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {

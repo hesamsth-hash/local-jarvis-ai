@@ -8,7 +8,8 @@
 // Talk:    hold Ctrl+Space, speak, let go
 // Wake:    /wake on — say the wake phrase, then the command (JARVIS_WAKE
 //          changes the phrase; it is "jarvis")
-// Brain:   JARVIS_LLM_URL / JARVIS_LLM_MODEL (defaults to Ollama)
+// Brain:   JARVIS_LLM_URL / JARVIS_LLM_MODEL / JARVIS_LLM_KEY (defaults to Ollama)
+//          or /brain <name> for a local or cloud brain (/brain alone lists them)
 // Hearing: JARVIS_WHISPER_MODEL (defaults to %USERPROFILE%\.jarvis\models\
 //          ggml-base.en.bin), language JARVIS_WHISPER_LANG
 // Speaking: Piper when installed (JARVIS_PIPER / JARVIS_PIPER_VOICE /
@@ -683,6 +684,72 @@ impl Jarvis {
             }
             return;
         }
+        if text == "/brain" || text.starts_with("/brain ") {
+            let rest = text.trim_start_matches("/brain").trim();
+            if rest.is_empty() {
+                let names: Vec<&str> = brain::PROVIDERS.iter().map(|p| p.name).collect();
+                self.push(
+                    false,
+                    format!(
+                        "On {}, {}.\nChoices: {}.\nUse /brain <name> [model] — for example /brain groq, or /brain openai gpt-6.1-sol.",
+                        self.brain.display(),
+                        if self.brain.key.is_some() {
+                            "with a key"
+                        } else {
+                            "with no key"
+                        },
+                        names.join(" · ")
+                    ),
+                    false,
+                );
+            } else {
+                let mut parts = rest.split_whitespace();
+                let name = parts.next().unwrap_or_default();
+                let model = parts.next().map(str::to_string);
+                match brain::provider(name) {
+                    Some(provider) => {
+                        self.brain.url = provider.url.to_string();
+                        self.brain.model = model.unwrap_or_else(|| provider.model.to_string());
+                        self.settings.llm_url = Some(self.brain.url.clone());
+                        self.settings.llm_model = Some(self.brain.model.clone());
+                        self.settings.save();
+                        self.brain_url_input = self.brain.url.clone();
+                        self.brain_model_input = self.brain.model.clone();
+                        let key = if self.brain.key.is_some() {
+                            "A key is set, so it is used.".to_string()
+                        } else if provider.key_env.is_empty() {
+                            "No key is needed.".to_string()
+                        } else {
+                            format!(
+                                "No key yet: open the brain panel and paste one, or start the app with {}=… (the panel saves it).",
+                                provider.key_env
+                            )
+                        };
+                        self.push(
+                            false,
+                            format!(
+                                "Now on {} — {}. {} ({})\n{}",
+                                provider.name,
+                                self.brain.display(),
+                                provider.note,
+                                provider.model,
+                                key
+                            ),
+                            false,
+                        );
+                    }
+                    None => {
+                        let names: Vec<&str> = brain::PROVIDERS.iter().map(|p| p.name).collect();
+                        self.push(
+                            false,
+                            format!("Unknown brain \"{name}\". Try {}.", names.join(", ")),
+                            true,
+                        );
+                    }
+                }
+            }
+            return;
+        }
         if text == "/speed" || text.starts_with("/speed ") {
             let rest = text.trim_start_matches("/speed").trim();
             if rest.is_empty() {
@@ -1263,7 +1330,7 @@ impl Jarvis {
 
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.label(
-                        RichText::new("Ctrl+Space talk · /look · /status · /speed · /search · /weather · /app · /ls · /cp · /cut · /read · /write · /remember · /remind · /export · ENTER send · ESC quits")
+                        RichText::new("Ctrl+Space talk · /look · /status · /speed · /brain · /search · /weather · /app · /ls · /cp · /cut · /read · /write · /remember · /remind · /export · ENTER send · ESC quits")
                             .size(9.0)
                             .color(DIM)
                             .monospace(),
