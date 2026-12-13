@@ -1533,6 +1533,11 @@ impl Jarvis {
 
 impl eframe::App for Jarvis {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // eframe puts the system theme on the first frame, and that would bring
+        // the light widget fills back. Restore the dark console style instead.
+        if !ctx.style().visuals.dark_mode {
+            install_style(ctx);
+        }
         self.poll(ctx);
         self.voice_keys(ctx);
         self.wake_tick(ctx);
