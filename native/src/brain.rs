@@ -85,8 +85,8 @@ pub const PROVIDERS: &[Provider] = &[
         name: "local",
         url: "http://127.0.0.1:5001/v1/chat/completions",
         model: "local",
-        key_env: "JARVIS_LLM_KEY",
-        note: "KoboldCpp on this machine (llama.cpp wants :8080)",
+        key_env: "",
+        note: "KoboldCpp on this machine; llama.cpp answers on :8080",
     },
     Provider {
         name: "ollama",
