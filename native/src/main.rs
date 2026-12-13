@@ -1609,6 +1609,40 @@ fn install_style(ctx: &egui::Context) {
     style.visuals.extreme_bg_color = Color32::from_rgb(6, 11, 19);
     style.visuals.override_text_color = Some(TEXT);
     style.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, LINE);
+
+    // Every widget is dark here: a light button or input box looks like a hole
+    // in the console, and the light text on it cannot be read.
+    style.visuals.dark_mode = true;
+    let ink = Stroke::new(1.0_f32, TEXT);
+    let dark = Color32::from_rgb(10, 22, 34);
+    let lift = Color32::from_rgb(18, 38, 54);
+    let press = Color32::from_rgb(20, 60, 80);
+
+    style.visuals.widgets.noninteractive.bg_fill = dark;
+    style.visuals.widgets.noninteractive.weak_bg_fill = dark;
+    style.visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, DIM);
+
+    style.visuals.widgets.inactive.bg_fill = dark;
+    style.visuals.widgets.inactive.weak_bg_fill = dark;
+    style.visuals.widgets.inactive.fg_stroke = ink;
+    style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, LINE);
+
+    style.visuals.widgets.hovered.bg_fill = lift;
+    style.visuals.widgets.hovered.weak_bg_fill = lift;
+    style.visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, CYAN);
+    style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, CYAN);
+
+    style.visuals.widgets.active.bg_fill = press;
+    style.visuals.widgets.active.weak_bg_fill = press;
+    style.visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, CYAN);
+    style.visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, CYAN);
+
+    style.visuals.widgets.open.bg_fill = lift;
+    style.visuals.widgets.open.weak_bg_fill = lift;
+    style.visuals.widgets.open.fg_stroke = ink;
+
+    style.visuals.extreme_bg_color = dark;
+    style.visuals.faint_bg_color = Color32::from_rgb(13, 26, 39);
     style.visuals.selection.bg_fill = Color32::from_rgb(16, 64, 84);
     style.visuals.selection.stroke = Stroke::new(1.0_f32, CYAN);
     ctx.set_style(style);
