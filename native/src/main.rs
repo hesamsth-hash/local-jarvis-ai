@@ -1248,19 +1248,14 @@ impl Jarvis {
             .resizable(false)
             .frame(panel_frame(14.0))
             .show(ctx, |ui| {
-                // The help line stays at the bottom; everything above it scrolls,
-                // so a short window never makes one section sit on another.
-                egui::TopBottomPanel::bottom("readout_help")
-                    .frame(egui::Frame::none())
-                    .show_inside(ui, |ui| {
-                        ui.label(
-                            RichText::new("Ctrl+Space talk · /look · /status · /speed · /brain · /search · /weather · /app · /ls · /cp · /cut · /read · /write · /remember · /remind · /export · ENTER send · ESC quits")
-                                .size(9.0)
-                                .color(DIM)
-                                .monospace(),
-                        );
-                    });
+                // The help line keeps its room at the bottom; everything above
+                // it scrolls, so a short window never makes one section sit on
+                // another.
+                let help = "Ctrl+Space talk · /look · /status · /speed · /brain · /search · /weather · /app · /ls · /cp · /cut · /read · /write · /remember · /remind · /export · ENTER send · ESC quits";
+                let help_height = 58.0;
+                let scroll_height = (ui.available_height() - help_height).max(80.0);
                 egui::ScrollArea::vertical()
+                    .max_height(scroll_height)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                 section_label(ui, "MACHINE");
@@ -1406,6 +1401,8 @@ impl Jarvis {
                     save_brain = true;
                 }
                     });
+                ui.add_space(4.0);
+                ui.label(RichText::new(help).size(9.0).color(DIM).monospace());
             });
 
         if let Some(name) = pick {
