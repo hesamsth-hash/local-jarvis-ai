@@ -715,13 +715,7 @@ impl Jarvis {
                 let model = parts.next().map(str::to_string);
                 match brain::provider(name) {
                     Some(provider) => {
-                        self.brain.url = provider.url.to_string();
-                        self.brain.model = model.unwrap_or_else(|| provider.model.to_string());
-                        self.settings.llm_url = Some(self.brain.url.clone());
-                        self.settings.llm_model = Some(self.brain.model.clone());
-                        self.settings.save();
-                        self.brain_url_input = self.brain.url.clone();
-                        self.brain_model_input = self.brain.model.clone();
+                        self.switch_brain(provider, model);
                         let key = if self.brain.key.is_some() {
                             "A key is set, so it is used.".to_string()
                         } else if provider.key_env.is_empty() {
@@ -1247,6 +1241,7 @@ impl Jarvis {
         };
 
         let mut save_brain = false;
+        let mut pick: Option<&'static str> = None;
 
         egui::SidePanel::left("readout")
             .exact_width(250.0)
@@ -1357,6 +1352,30 @@ impl Jarvis {
                 ui.add_space(12.0);
                 section_label(ui, "BRAIN");
                 ui.add_space(4.0);
+                // One button per brain, so no command has to be remembered.
+                ui.horizontal_wrapped(|ui| {
+                    for provider in brain::PROVIDERS {
+                        let here = self.brain.url == provider.url;
+                        let label = if here {
+                            RichText::new(provider.name).color(CYAN)
+                        } else {
+                            RichText::new(provider.name).color(TEXT)
+                        };
+                        if ui.button(label).clicked() {
+                            pick = Some(provider.name);
+                        }
+                    }
+                });
+                ui.label(
+                    RichText::new(if self.brain.key.is_some() {
+                        "a key is set"
+                    } else {
+                        "no key yet"
+                    })
+                    .size(9.5)
+                    .color(DIM),
+                );
+                ui.add_space(4.0);
                 field_label(ui, "URL");
                 brain_field(ui, &mut self.brain_url_input, "http://127.0.0.1:5001/v1/chat/completions", false);
                 field_label(ui, "MODEL");
@@ -1378,9 +1397,26 @@ impl Jarvis {
                 });
             });
 
+        if let Some(name) = pick {
+            if let Some(provider) = brain::provider(name) {
+                self.switch_brain(provider, None);
+            }
+        }
         if save_brain {
             self.apply_brain();
         }
+    }
+
+    /// Point the console at one of the known brains, keeping the model a cloud
+    /// provider is started on and saving the choice for the next run.
+    fn switch_brain(&mut self, provider: &brain::Provider, model: Option<String>) {
+        self.brain.url = provider.url.to_string();
+        self.brain.model = model.unwrap_or_else(|| provider.model.to_string());
+        self.settings.llm_url = Some(self.brain.url.clone());
+        self.settings.llm_model = Some(self.brain.model.clone());
+        self.settings.save();
+        self.brain_url_input = self.brain.url.clone();
+        self.brain_model_input = self.brain.model.clone();
     }
 
     /// Take the three fields from the side panel, use them at once, and save
