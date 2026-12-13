@@ -183,6 +183,11 @@ struct Jarvis {
     stream_rx: Receiver<String>,
     stream_tx: Sender<String>,
     live: String,
+    /// Words of the reply the voice has not said yet, so the first sentence can
+    /// start before the last one has been written.
+    speech_left: String,
+    /// True once this reply made a sound; the whole text is then not said again.
+    spoke: bool,
     /// OS input simulation (mouse, keyboard), ported from the Tauri commands.
     input_state: std::sync::Arc<input::InputState>,
     brain: brain::LlmConfig,
@@ -282,6 +287,8 @@ impl Jarvis {
             stream_rx,
             stream_tx,
             live: String::new(),
+            speech_left: String::new(),
+            spoke: false,
             input_state: std::sync::Arc::new(input::InputState::new()),
             brain,
             brain_url_input,
@@ -964,6 +971,8 @@ impl Jarvis {
         }
         while let Ok(chunk) = self.stream_rx.try_recv() {
             self.live.push_str(&chunk);
+            self.speech_left.push_str(&chunk);
+            self.speak_ready(false);
         }
         while let Ok(reply) = self.reply_rx.try_recv() {
             self.busy = false;
@@ -971,11 +980,21 @@ impl Jarvis {
             match reply {
                 Ok(text) => {
                     if self.speech_on {
-                        self.speaker.say(&text);
+                        if self.spoke {
+                            self.speak_ready(true);
+                        } else {
+                            self.speaker.say(&text);
+                        }
                     }
+                    self.speech_left.clear();
+                    self.spoke = false;
                     self.push(false, text, false);
                 }
-                Err(error) => self.push(false, error, true),
+                Err(error) => {
+                    self.speech_left.clear();
+                    self.spoke = false;
+                    self.push(false, error, true);
+                }
             }
         }
         while let Ok(reply) = self.local_rx.try_recv() {
@@ -990,6 +1009,25 @@ impl Jarvis {
                 SttJob::Talk => self.on_heard(ctx, result),
                 SttJob::Wake => self.on_wake(ctx, result),
             }
+        }
+    }
+
+    /// Say the part of the reply that is already written, one sentence at a
+    /// time, so the voice starts while the model is still writing. `all` also
+    /// says a last piece that has no full stop yet.
+    fn speak_ready(&mut self, all: bool) {
+        if !self.speech_on {
+            self.speech_left.clear();
+            return;
+        }
+        while let Some(cut) = sentence_end(&self.speech_left, all) {
+            let line: String = self.speech_left[..cut].to_string();
+            self.speech_left = self.speech_left[cut..].to_string();
+            if line.trim().chars().filter(|c| c.is_alphanumeric()).count() < 2 {
+                continue;
+            }
+            self.spoke = true;
+            self.speaker.say(&line);
         }
     }
 
@@ -1038,6 +1076,8 @@ impl Jarvis {
         if holding && !self.listening && !self.busy && !self.transcribing {
             // Barge-in: the talk key silences the answer that is being spoken.
             self.speaker.stop();
+            self.speech_left.clear();
+            self.spoke = false;
             self.wake_from = None;
             self.wake_rolling = false;
             if self.mic.is_some() {
@@ -1578,6 +1618,33 @@ fn meter(ui: &mut egui::Ui, label: &str, value: &str, fraction: f32) {
         painter.rect_filled(filled, 2.5, CYAN.gamma_multiply(0.9));
     }
     ui.add_space(4.0);
+}
+
+/// Where the next sentence ends, as a byte index just past its punctuation.
+/// A sentence needs two real words before it, so a lone "Ok." is not split off.
+/// One long run with no full stop is cut at a word so the voice does not wait.
+fn sentence_end(text: &str, all: bool) -> Option<usize> {
+    let bytes = text.as_bytes();
+    for (i, ch) in text.char_indices() {
+        if !matches!(ch, '.' | '!' | '?' | '…' | '\n') {
+            continue;
+        }
+        if text[..i].split_whitespace().count() < 2 {
+            continue;
+        }
+        match bytes.get(i + ch.len_utf8()).copied() {
+            None => return all.then_some(text.len()),
+            Some(b' ') | Some(b'\n') | Some(b'"') | Some(b')') => return Some(i + ch.len_utf8()),
+            _ => {}
+        }
+    }
+    if all {
+        return Some(text.len());
+    }
+    if text.chars().count() > 140 {
+        return text.rfind(' ').map(|i| i + 1);
+    }
+    None
 }
 
 fn main() -> eframe::Result<()> {
