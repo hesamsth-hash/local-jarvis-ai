@@ -1248,6 +1248,21 @@ impl Jarvis {
             .resizable(false)
             .frame(panel_frame(14.0))
             .show(ctx, |ui| {
+                // The help line stays at the bottom; everything above it scrolls,
+                // so a short window never makes one section sit on another.
+                egui::TopBottomPanel::bottom("readout_help")
+                    .frame(egui::Frame::none())
+                    .show_inside(ui, |ui| {
+                        ui.label(
+                            RichText::new("Ctrl+Space talk · /look · /status · /speed · /brain · /search · /weather · /app · /ls · /cp · /cut · /read · /write · /remember · /remind · /export · ENTER send · ESC quits")
+                                .size(9.0)
+                                .color(DIM)
+                                .monospace(),
+                        );
+                    });
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
                 section_label(ui, "MACHINE");
                 ui.add_space(4.0);
 
@@ -1356,12 +1371,16 @@ impl Jarvis {
                 ui.horizontal_wrapped(|ui| {
                     for provider in brain::PROVIDERS {
                         let here = self.brain.url == provider.url;
-                        let label = if here {
-                            RichText::new(provider.name).color(CYAN)
-                        } else {
-                            RichText::new(provider.name).color(TEXT)
-                        };
-                        if ui.button(label).clicked() {
+                        let button = egui::Button::new(
+                            RichText::new(provider.name)
+                                .size(10.0)
+                                .monospace()
+                                .color(if here { CYAN } else { TEXT }),
+                        )
+                        .small()
+                        .fill(Color32::from_rgb(14, 30, 44))
+                        .stroke(Stroke::new(1.0_f32, if here { CYAN } else { LINE }));
+                        if ui.add(button).clicked() {
                             pick = Some(provider.name);
                         }
                     }
@@ -1386,15 +1405,7 @@ impl Jarvis {
                 if ui.button("Save brain").clicked() {
                     save_brain = true;
                 }
-
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    ui.label(
-                        RichText::new("Ctrl+Space talk · /look · /status · /speed · /brain · /search · /weather · /app · /ls · /cp · /cut · /read · /write · /remember · /remind · /export · ENTER send · ESC quits")
-                            .size(9.0)
-                            .color(DIM)
-                            .monospace(),
-                    );
-                });
+                    });
             });
 
         if let Some(name) = pick {
