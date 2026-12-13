@@ -1643,10 +1643,18 @@ fn brain_field(ui: &mut egui::Ui, value: &mut String, hint: &str, secret: bool) 
 
 /// Label and value on one line, no bar.
 fn row(ui: &mut egui::Ui, label: &str, value: &str) {
+    // The value is right-aligned, so a long one would run into its label: cut
+    // it to what the 250 px column holds and mark the cut.
+    let room = 36usize.saturating_sub(label.chars().count() + 1);
+    let value = if value.chars().count() > room {
+        format!("{}…", value.chars().take(room.saturating_sub(1)).collect::<String>())
+    } else {
+        value.to_string()
+    };
     ui.horizontal(|ui| {
         ui.label(RichText::new(label).size(9.5).color(DIM).monospace());
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(RichText::new(value).size(9.5).color(TEXT).monospace());
+            ui.label(RichText::new(&value).size(9.5).color(TEXT).monospace());
         });
     });
 }
