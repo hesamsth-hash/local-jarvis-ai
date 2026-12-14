@@ -1252,10 +1252,23 @@ impl Jarvis {
                 // it scrolls, so a short window never makes one section sit on
                 // another.
                 let help = "Ctrl+Space talk · /look · /status · /speed · /brain · /search · /weather · /app · /ls · /cp · /cut · /read · /write · /remember · /remind · /export · ENTER send · ESC quits";
+                // Split the panel by hand: the help text gets a fixed strip at
+                // the bottom, and the rest is the scroll area. A panel added for
+                // the help did not always take its space, so the fields could
+                // slide under the text.
+                let full = ui.available_rect_before_wrap();
                 let help_height = 58.0;
-                let scroll_height = (ui.available_height() - help_height).max(80.0);
+                let help_rect = egui::Rect::from_min_max(
+                    egui::pos2(full.left(), full.bottom() - help_height),
+                    full.max,
+                );
+                let scroll_rect = egui::Rect::from_min_max(
+                    full.min,
+                    egui::pos2(full.right(), full.bottom() - help_height),
+                );
+                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(scroll_rect), |ui| {
                 egui::ScrollArea::vertical()
-                    .max_height(scroll_height)
+                    .max_height(scroll_rect.height())
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                 section_label(ui, "MACHINE");
@@ -1401,8 +1414,11 @@ impl Jarvis {
                     save_brain = true;
                 }
                     });
-                ui.add_space(4.0);
-                ui.label(RichText::new(help).size(9.0).color(DIM).monospace());
+                });
+                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(help_rect), |ui| {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(help).size(9.0).color(DIM).monospace());
+                });
             });
 
         if let Some(name) = pick {
