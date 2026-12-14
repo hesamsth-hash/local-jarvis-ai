@@ -1272,6 +1272,50 @@ impl Jarvis {
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                // The brain sits at the top: it is the part you switch, so it
+                // must stay in view when the window is short.
+                section_label(ui, "BRAIN");
+                ui.add_space(4.0);
+                // One button per brain, so no command has to be remembered.
+                ui.horizontal_wrapped(|ui| {
+                    for provider in brain::PROVIDERS {
+                        let here = self.brain.url == provider.url;
+                        let button = egui::Button::new(
+                            RichText::new(provider.name)
+                                .size(10.0)
+                                .monospace()
+                                .color(if here { CYAN } else { TEXT }),
+                        )
+                        .small()
+                        .fill(Color32::from_rgb(14, 30, 44))
+                        .stroke(Stroke::new(1.0_f32, if here { CYAN } else { LINE }));
+                        if ui.add(button).clicked() {
+                            pick = Some(provider.name);
+                        }
+                    }
+                });
+                ui.label(
+                    RichText::new(if self.brain.key.is_some() {
+                        "a key is set"
+                    } else {
+                        "no key yet"
+                    })
+                    .size(9.5)
+                    .color(DIM),
+                );
+                ui.add_space(4.0);
+                field_label(ui, "URL");
+                brain_field(ui, &mut self.brain_url_input, "http://127.0.0.1:5001/v1/chat/completions", false);
+                field_label(ui, "MODEL");
+                brain_field(ui, &mut self.brain_model_input, "model name", false);
+                field_label(ui, "KEY (optional)");
+                brain_field(ui, &mut self.brain_key_input, "bearer token", true);
+                ui.add_space(4.0);
+                if ui.button("Save brain").clicked() {
+                    save_brain = true;
+                }
+
+                ui.add_space(12.0);
                 section_label(ui, "MACHINE");
                 ui.add_space(4.0);
 
@@ -1373,47 +1417,6 @@ impl Jarvis {
                     ui.label(RichText::new(line).size(10.0).color(DIM));
                 }
 
-                ui.add_space(12.0);
-                section_label(ui, "BRAIN");
-                ui.add_space(4.0);
-                // One button per brain, so no command has to be remembered.
-                ui.horizontal_wrapped(|ui| {
-                    for provider in brain::PROVIDERS {
-                        let here = self.brain.url == provider.url;
-                        let button = egui::Button::new(
-                            RichText::new(provider.name)
-                                .size(10.0)
-                                .monospace()
-                                .color(if here { CYAN } else { TEXT }),
-                        )
-                        .small()
-                        .fill(Color32::from_rgb(14, 30, 44))
-                        .stroke(Stroke::new(1.0_f32, if here { CYAN } else { LINE }));
-                        if ui.add(button).clicked() {
-                            pick = Some(provider.name);
-                        }
-                    }
-                });
-                ui.label(
-                    RichText::new(if self.brain.key.is_some() {
-                        "a key is set"
-                    } else {
-                        "no key yet"
-                    })
-                    .size(9.5)
-                    .color(DIM),
-                );
-                ui.add_space(4.0);
-                field_label(ui, "URL");
-                brain_field(ui, &mut self.brain_url_input, "http://127.0.0.1:5001/v1/chat/completions", false);
-                field_label(ui, "MODEL");
-                brain_field(ui, &mut self.brain_model_input, "model name", false);
-                field_label(ui, "KEY (optional)");
-                brain_field(ui, &mut self.brain_key_input, "bearer token", true);
-                ui.add_space(4.0);
-                if ui.button("Save brain").clicked() {
-                    save_brain = true;
-                }
                     });
                 });
                 ui.allocate_new_ui(egui::UiBuilder::new().max_rect(help_rect), |ui| {
