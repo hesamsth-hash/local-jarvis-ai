@@ -1269,6 +1269,7 @@ impl Jarvis {
                 ui.allocate_new_ui(egui::UiBuilder::new().max_rect(scroll_rect), |ui| {
                 egui::ScrollArea::vertical()
                     .max_height(scroll_rect.height())
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                 section_label(ui, "MACHINE");
