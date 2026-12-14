@@ -698,7 +698,7 @@ impl Jarvis {
                 self.push(
                     false,
                     format!(
-                        "On {}, {}.\nChoices: {}.\nUse /brain <name> [model] — for example /brain groq, or /brain openai gpt-6.1-sol.",
+                        "On {}, {}.\nChoices: {}.\nUse /brain <name> [model] — for example /brain groq, or /brain gemini gemini-3.5-flash-lite.",
                         self.brain.display(),
                         if self.brain.key.is_some() {
                             "with a key"

@@ -50,15 +50,12 @@ impl LlmConfig {
 /// The key from the environment. `JARVIS_LLM_KEY` wins, then the usual name of
 /// each provider, so a key set for one of them is picked up without copying.
 fn env_key() -> Option<String> {
-    const NAMES: [&str; 8] = [
+    const NAMES: [&str; 5] = [
         "JARVIS_LLM_KEY",
-        "OPENAI_API_KEY",
         "GROQ_API_KEY",
         "GEMINI_API_KEY",
         "OPENROUTER_API_KEY",
-        "DEEPSEEK_API_KEY",
         "MISTRAL_API_KEY",
-        "XAI_API_KEY",
     ];
     NAMES.iter().find_map(|name| {
         std::env::var(name)
@@ -68,7 +65,8 @@ fn env_key() -> Option<String> {
     })
 }
 
-/// A brain the console can switch to with `/brain <name>`. Every one of them
+/// A brain the console can switch to with `/brain <name>`. Only free plans are
+/// listed: a key is still needed, but no subscription is. Every one of them
 /// serves the same OpenAI-compatible shape, so only the address, the model and
 /// the key name differ.
 pub struct Provider {
@@ -96,13 +94,6 @@ pub const PROVIDERS: &[Provider] = &[
         note: "Ollama on this machine, no key",
     },
     Provider {
-        name: "openai",
-        url: "https://api.openai.com/v1/chat/completions",
-        model: "gpt-6.1-terra",
-        key_env: "OPENAI_API_KEY",
-        note: "paid, key from platform.openai.com",
-    },
-    Provider {
         name: "groq",
         url: "https://api.groq.com/openai/v1/chat/completions",
         model: "openai/gpt-oss-120b",
@@ -122,13 +113,6 @@ pub const PROVIDERS: &[Provider] = &[
         model: "google/gemma-4-31b-it:free",
         key_env: "OPENROUTER_API_KEY",
         note: "one key for many models, some free",
-    },
-    Provider {
-        name: "deepseek",
-        url: "https://api.deepseek.com/chat/completions",
-        model: "deepseek-chat",
-        key_env: "DEEPSEEK_API_KEY",
-        note: "cheap, good at code",
     },
     Provider {
         name: "mistral",
