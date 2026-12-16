@@ -14,8 +14,9 @@
 //             %USERPROFILE%\.jarvis\models\en_US-ljspeech-medium.onnx  (female, older)
 //             length_scale 0.85 — a little faster than normal, the way JARVIS talks
 //
-// The speed can be changed while the console runs, with `/speed 0.8` for
-// example. The warm Piper is restarted so the new speed takes effect at once.
+// The side panel picks the voice and the speed. A voice or speed picked there
+// is saved in config.json and restarts the warm Piper at once; the `/speed`
+// command still works too.
 //
 // Install all of it with one command:
 //   powershell -ExecutionPolicy Bypass -File native\setup-voice.ps1
@@ -93,6 +94,7 @@ impl Speaker {
         // between them.
         thread::spawn(move || play_loop(wav_rx));
         thread::spawn(move || {
+            let mut engine = engine;
             // Load the voice now, while the console is still drawing, so even the
             // first answer skips the seconds the load costs.
             let mut warm = match &engine {
@@ -104,6 +106,12 @@ impl Speaker {
                 if cancelled(queued_at) {
                     eprintln!("speech: dropped a line that was stopped while it waited");
                     continue;
+                }
+                // A voice picked in the panel takes effect on the next line.
+                if let Engine::Piper { voice, .. } = &mut engine {
+                    if let Some(now) = piper_voice() {
+                        *voice = now;
+                    }
                 }
                 speak(&engine, &text, queued_at, &mut warm, &wavs);
             }
@@ -121,9 +129,13 @@ impl Speaker {
         self.jobs.is_some()
     }
 
-    /// What the readout shows, e.g. "piper · en_US-ljspeech-medium".
-    pub fn label(&self) -> &str {
-        &self.label
+    /// What the readout shows, e.g. "piper · en_GB-alan-medium". Read fresh
+    /// each time, so a voice picked in the panel shows at once.
+    pub fn label(&self) -> String {
+        match detect() {
+            Some(engine) => engine.label(),
+            None => self.label.clone(),
+        }
     }
 
     /// Stop the answer that is being spoken now, and skip what follows it.
@@ -202,35 +214,105 @@ fn piper_exe() -> Option<PathBuf> {
 }
 
 fn piper_voice() -> Option<PathBuf> {
-    let candidates = match std::env::var_os("JARVIS_PIPER_VOICE").map(PathBuf::from) {
-        Some(path) => vec![path],
-        None => home()
-            .map(|home| {
-                let base = home.join(".jarvis");
-                // Alan is the male British voice, close to JARVIS. The older
-                // female voices stay as fallbacks, so installs that only have
-                // them keep speaking. Ryan is not used: its sounds need a newer
-                // Piper than the one this app ships with.
-                let names = [
-                    "en_GB-alan-medium.onnx",
-                    "en_US-lessac-medium.onnx",
-                    "en_US-ljspeech-medium.onnx",
-                ];
-                let folders = ["models", "voices", "piper"];
-                let mut paths = Vec::new();
-                for name in names {
-                    for folder in folders {
-                        paths.push(base.join(folder).join(name));
-                    }
-                }
-                paths
-            })
-            .unwrap_or_default(),
-    };
+    // A voice picked in the panel wins, then the environment, then the
+    // defaults. Alan is the male British voice, close to JARVIS. The older
+    // female voices stay as fallbacks, so installs that only have them keep
+    // speaking. Ryan is not used: its sounds need a newer Piper than the one
+    // this app ships with.
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(chosen) = VOICE.lock().ok().and_then(|chosen| chosen.clone()) {
+        candidates.push(chosen);
+    }
+    if let Some(path) = std::env::var_os("JARVIS_PIPER_VOICE").map(PathBuf::from) {
+        candidates.push(path);
+    }
+    if let Some(home) = home() {
+        let base = home.join(".jarvis");
+        let names = [
+            "en_GB-alan-medium.onnx",
+            "en_US-lessac-medium.onnx",
+            "en_US-ljspeech-medium.onnx",
+        ];
+        for name in names {
+            for folder in ["models", "voices", "piper"] {
+                candidates.push(base.join(folder).join(name));
+            }
+        }
+    }
     // Piper needs the config beside the model; half a voice doesn't work.
     candidates
         .into_iter()
         .find(|path| path.is_file() && with_json(path).is_file())
+}
+
+/// The voice picked in the panel; None follows the environment and defaults.
+static VOICE: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Pick a voice for later replies; None goes back to the default order.
+pub fn set_voice(path: Option<PathBuf>) {
+    if let Ok(mut chosen) = VOICE.lock() {
+        *chosen = path;
+    }
+}
+
+/// The voice in use now, as the path of its .onnx model.
+pub fn current_voice() -> Option<PathBuf> {
+    piper_voice()
+}
+
+/// One installed Piper voice, with a short name for the panel.
+#[derive(Clone)]
+pub struct Voice {
+    pub name: String,
+    pub label: String,
+    pub path: PathBuf,
+}
+
+/// Every installed Piper voice that has its config beside it, sorted by name.
+pub fn voices() -> Vec<Voice> {
+    let mut found: Vec<PathBuf> = Vec::new();
+    if let Some(path) = piper_voice() {
+        found.push(path);
+    }
+    if let Some(base) = home().map(|home| home.join(".jarvis")) {
+        for folder in ["models", "voices", "piper"] {
+            let Ok(entries) = std::fs::read_dir(base.join(folder)) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) == Some("onnx")
+                    && path.is_file()
+                    && with_json(&path).is_file()
+                    && !found.contains(&path)
+                {
+                    found.push(path);
+                }
+            }
+        }
+    }
+    let mut list: Vec<Voice> = found
+        .into_iter()
+        .map(|path| {
+            let name = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or("voice")
+                .to_string();
+            let label = match name.as_str() {
+                "en_GB-alan-medium" => "Alan · British male".to_string(),
+                "en_GB-northern_english_male-medium" => "Northern · British male".to_string(),
+                "en_US-ryan-high" => "Ryan · US male".to_string(),
+                "en_US-lessac-medium" => "Lessac · US female".to_string(),
+                "en_US-ljspeech-medium" => "LJSpeech · US female".to_string(),
+                "en_GB-alba-medium" => "Alba · Scottish female".to_string(),
+                _ => name.clone(),
+            };
+            Voice { name, label, path }
+        })
+        .collect();
+    list.sort_by(|a, b| a.name.cmp(&b.name));
+    list
 }
 
 fn with_json(model: &Path) -> PathBuf {
@@ -458,6 +540,8 @@ struct Warm {
     seq: u64,
     /// The pace this process was started with; a change needs a new process.
     speed: f32,
+    /// The voice this process was started with; a change needs a new process.
+    voice: PathBuf,
 }
 
 impl Warm {
@@ -509,6 +593,7 @@ impl Warm {
             stdin,
             seq: 0,
             speed,
+            voice: voice.to_path_buf(),
         })
     }
 
@@ -559,8 +644,11 @@ fn speak_warm(
     text: &str,
     warm: &mut Option<Warm>,
 ) -> Option<PathBuf> {
-    // A speed change takes effect at once: the old process used the old pace.
-    if warm.as_ref().is_some_and(|process| process.speed != speed) {
+    // A speed or voice change takes effect at once: the old process used the old one.
+    if warm
+        .as_ref()
+        .is_some_and(|process| process.speed != speed || process.voice != voice)
+    {
         *warm = None;
     }
     if warm.is_none() {

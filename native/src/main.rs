@@ -204,6 +204,8 @@ struct Jarvis {
     /// What each line with the speech model is for, oldest first.
     stt_jobs: VecDeque<SttJob>,
     speaker: tts::Speaker,
+    /// Every installed Piper voice, for the picker in the side panel.
+    voices: Vec<tts::Voice>,
     speech_on: bool,
     listening: bool,
     transcribing: bool,
@@ -250,6 +252,10 @@ impl Jarvis {
         if let Some(speed) = settings.speed {
             tts::set_speed(speed);
         }
+        if let Some(voice) = &settings.voice {
+            tts::set_voice(Some(std::path::PathBuf::from(voice)));
+        }
+        let voices = tts::voices();
         let mut brain = brain::LlmConfig::from_env();
         if let Some(url) = &settings.llm_url {
             brain.url = url.clone();
@@ -302,6 +308,7 @@ impl Jarvis {
             stt: stt::Transcriber::new(),
             stt_jobs: VecDeque::new(),
             speaker: tts::Speaker::new(),
+            voices,
             speech_on,
             listening: false,
             transcribing: false,
@@ -1259,6 +1266,8 @@ impl Jarvis {
 
         let mut save_brain = false;
         let mut pick: Option<&'static str> = None;
+        let mut pick_voice: Option<std::path::PathBuf> = None;
+        let mut pick_speed: Option<f32> = None;
 
         egui::SidePanel::left("readout")
             .exact_width(250.0)
@@ -1425,6 +1434,55 @@ impl Jarvis {
                         self.settings.save();
                     }
                 }
+                // Voices found on disk: pick one here, no command or env var.
+                if self.voices.len() > 1 {
+                    field_label(ui, "VOICE");
+                    let current = tts::current_voice().and_then(|path| {
+                        path.file_stem()
+                            .and_then(|s| s.to_str())
+                            .map(str::to_string)
+                    });
+                    let current_name = current.as_deref().unwrap_or("voice");
+                    let selected = self
+                        .voices
+                        .iter()
+                        .find(|voice| voice.name == current_name)
+                        .map(|voice| voice.label.clone())
+                        .unwrap_or_else(|| current_name.to_string());
+                    egui::ComboBox::from_id_source("voice-picker")
+                        .selected_text(RichText::new(selected).size(10.0).color(TEXT))
+                        .width(190.0)
+                        .show_ui(ui, |ui| {
+                            for voice in &self.voices {
+                                let here = voice.name == current_name;
+                                if ui
+                                    .selectable_label(here, RichText::new(&voice.label).size(10.5))
+                                    .clicked()
+                                    && !here
+                                {
+                                    pick_voice = Some(voice.path.clone());
+                                }
+                            }
+                        });
+                }
+                // Speed as two buttons: less is faster, like /speed.
+                field_label(ui, "SPEED");
+                ui.horizontal(|ui| {
+                    let speed = tts::speed();
+                    ui.label(
+                        RichText::new(format!("{speed:.2}x"))
+                            .size(10.5)
+                            .color(TEXT)
+                            .monospace(),
+                    );
+                    if ui.small_button("Faster").clicked() {
+                        pick_speed = Some((speed - 0.05).max(0.5));
+                    }
+                    if ui.small_button("Slower").clicked() {
+                        pick_speed = Some((speed + 0.05).min(1.5));
+                    }
+                    ui.label(RichText::new("less is faster").size(9.0).color(DIM));
+                });
 
                 ui.add_space(12.0);
                 section_label(ui, "SYSTEM");
@@ -1456,6 +1514,18 @@ impl Jarvis {
             if let Some(provider) = brain::provider(name) {
                 self.switch_brain(provider, None);
             }
+        }
+        if let Some(path) = pick_voice {
+            // Saved, so the choice holds after a restart; the warm Piper takes
+            // the new voice on the next sentence.
+            tts::set_voice(Some(path.clone()));
+            self.settings.voice = Some(path.to_string_lossy().to_string());
+            self.settings.save();
+        }
+        if let Some(speed) = pick_speed {
+            let set = tts::set_speed(speed);
+            self.settings.speed = Some(set);
+            self.settings.save();
         }
         if save_brain {
             self.apply_brain();

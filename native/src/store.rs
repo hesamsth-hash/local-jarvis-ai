@@ -59,6 +59,8 @@ pub struct Settings {
     pub llm_keys: BTreeMap<String, String>,
     /// Piper's speaking speed: 1.0 normal, less is faster.
     pub speed: Option<f32>,
+    /// The Piper voice picked in the panel (the .onnx path).
+    pub voice: Option<String>,
 }
 
 impl Settings {
@@ -90,6 +92,7 @@ impl Settings {
             }
         }
         settings.speed = value.get("speed").and_then(Value::as_f64).map(|v| v as f32);
+        settings.voice = text_field(&value, "voice");
         settings
     }
 
@@ -103,6 +106,7 @@ impl Settings {
                 "llm_model": self.llm_model,
                 "llm_keys": self.llm_keys,
                 "speed": self.speed,
+                "voice": self.voice,
             }),
         );
     }
