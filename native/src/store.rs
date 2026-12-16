@@ -28,6 +28,135 @@ fn read(name: &str) -> Option<Value> {
     serde_json::from_str(&text).ok()
 }
 
+// ---------------- key vault ----------------
+//
+// Brain keys live in Windows Credential Manager, one entry per brain address,
+// so config.json never holds a secret in plain text. When the vault cannot be
+// reached (another OS, or a locked store), the key is written to config.json
+// the old way, so speech and chat keep working.
+
+#[cfg(windows)]
+mod vault {
+    use std::ffi::c_void;
+    use std::ptr;
+
+    #[repr(C)]
+    #[allow(dead_code)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+
+    #[repr(C)]
+    #[allow(dead_code)]
+    struct CredentialW {
+        flags: u32,
+        kind: u32,
+        target_name: *mut u16,
+        comment: *mut u16,
+        last_written: FileTime,
+        credential_blob_size: u32,
+        credential_blob: *mut u8,
+        persist: u32,
+        attribute_count: u32,
+        attributes: *mut c_void,
+        target_alias: *mut u16,
+        user_name: *mut u16,
+    }
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn CredWriteW(credential: *const CredentialW, flags: u32) -> i32;
+        fn CredReadW(
+            target: *const u16,
+            kind: u32,
+            flags: u32,
+            credential: *mut *mut CredentialW,
+        ) -> i32;
+        fn CredDeleteW(target: *const u16, kind: u32, flags: u32) -> i32;
+        fn CredFree(buffer: *mut c_void);
+    }
+
+    const CRED_TYPE_GENERIC: u32 = 1;
+    const CRED_PERSIST_LOCAL_MACHINE: u32 = 2;
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// The vault entry name for one brain address.
+    fn target(name: &str) -> String {
+        format!("JARVIS:llm_key:{name}")
+    }
+
+    pub fn put(name: &str, secret: &str) -> bool {
+        let mut target = wide(&target(name));
+        let mut user = wide("jarvis");
+        let mut blob: Vec<u8> = secret
+            .encode_utf16()
+            .flat_map(|unit| unit.to_le_bytes())
+            .collect();
+        let cred = CredentialW {
+            flags: 0,
+            kind: CRED_TYPE_GENERIC,
+            target_name: target.as_mut_ptr(),
+            comment: ptr::null_mut(),
+            last_written: FileTime { low: 0, high: 0 },
+            credential_blob_size: blob.len() as u32,
+            credential_blob: blob.as_mut_ptr(),
+            persist: CRED_PERSIST_LOCAL_MACHINE,
+            attribute_count: 0,
+            attributes: ptr::null_mut(),
+            target_alias: ptr::null_mut(),
+            user_name: user.as_mut_ptr(),
+        };
+        unsafe { CredWriteW(&cred, 0) != 0 }
+    }
+
+    pub fn get(name: &str) -> Option<String> {
+        let target = wide(&target(name));
+        let mut cred: *mut CredentialW = ptr::null_mut();
+        let ok = unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut cred) };
+        if ok == 0 || cred.is_null() {
+            return None;
+        }
+        let result = unsafe {
+            let c = &*cred;
+            let bytes = if c.credential_blob_size == 0 || c.credential_blob.is_null() {
+                &[][..]
+            } else {
+                std::slice::from_raw_parts(c.credential_blob, c.credential_blob_size as usize)
+            };
+            let mut units = Vec::with_capacity(bytes.len() / 2);
+            for pair in bytes.chunks_exact(2) {
+                units.push(u16::from_le_bytes([pair[0], pair[1]]));
+            }
+            String::from_utf16(&units).ok()
+        };
+        unsafe { CredFree(cred as *mut c_void) };
+        result
+    }
+
+    pub fn delete(name: &str) -> bool {
+        let target = wide(&target(name));
+        unsafe { CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) != 0 }
+    }
+}
+
+#[cfg(not(windows))]
+#[allow(dead_code)]
+mod vault {
+    pub fn put(_name: &str, _secret: &str) -> bool {
+        false
+    }
+    pub fn get(_name: &str) -> Option<String> {
+        None
+    }
+    pub fn delete(_name: &str) -> bool {
+        true
+    }
+}
+
 fn write(name: &str, value: &Value) {
     let target = path(name);
     if let Some(parent) = target.parent() {
@@ -77,19 +206,48 @@ impl Settings {
         }
         settings.llm_url = text_field(&value, "llm_url");
         settings.llm_model = text_field(&value, "llm_model");
+        // Brain addresses whose keys sit in the vault.
+        let mut hosts: Vec<String> = Vec::new();
+        if let Some(list) = value.get("llm_key_hosts").and_then(Value::as_array) {
+            for item in list {
+                if let Some(host) = item.as_str().filter(|h| !h.is_empty()) {
+                    hosts.push(host.to_string());
+                }
+            }
+        }
+        // Keys still in plain text (an older config): move them to the vault.
+        let mut plain: Vec<(String, String)> = Vec::new();
         if let Some(map) = value.get("llm_keys").and_then(Value::as_object) {
             for (address, key) in map {
                 if let Some(key) = key.as_str().map(str::trim).filter(|k| !k.is_empty()) {
-                    settings.llm_keys.insert(address.clone(), key.to_string());
+                    plain.push((address.clone(), key.to_string()));
                 }
             }
         }
         // An older config kept a single key: it belongs to the brain saved there.
-        if settings.llm_keys.is_empty() {
+        if plain.is_empty() {
             if let (Some(key), Some(address)) = (text_field(&value, "llm_key"), &settings.llm_url)
             {
-                settings.llm_keys.insert(address.clone(), key);
+                plain.push((address.clone(), key));
             }
+        }
+        let mut moved = false;
+        for (address, key) in plain {
+            if vault::put(&address, &key) {
+                if !hosts.contains(&address) {
+                    hosts.push(address.clone());
+                }
+                moved = true;
+            }
+            settings.llm_keys.insert(address, key);
+        }
+        for host in &hosts {
+            if let Some(key) = vault::get(host) {
+                settings.llm_keys.insert(host.clone(), key);
+            }
+        }
+        if moved {
+            settings.save();
         }
         settings.speed = value.get("speed").and_then(Value::as_f64).map(|v| v as f32);
         settings.voice = text_field(&value, "voice");
@@ -97,6 +255,17 @@ impl Settings {
     }
 
     pub fn save(&self) {
+        // Each key goes to the vault. If the vault refuses one, that key is
+        // written to config.json the old way, so it is never lost.
+        let mut hosts: Vec<String> = Vec::new();
+        let mut plain: BTreeMap<String, String> = BTreeMap::new();
+        for (address, key) in &self.llm_keys {
+            if vault::put(address, key) {
+                hosts.push(address.clone());
+            } else {
+                plain.insert(address.clone(), key.clone());
+            }
+        }
         write(
             "config.json",
             &json!({
@@ -104,7 +273,8 @@ impl Settings {
                 "speech_on": self.speech_on,
                 "llm_url": self.llm_url,
                 "llm_model": self.llm_model,
-                "llm_keys": self.llm_keys,
+                "llm_key_hosts": hosts,
+                "llm_keys": plain,
                 "speed": self.speed,
                 "voice": self.voice,
             }),
@@ -124,6 +294,7 @@ impl Settings {
             }
             None => {
                 self.llm_keys.remove(address);
+                vault::delete(address);
             }
         }
     }

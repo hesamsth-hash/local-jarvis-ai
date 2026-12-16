@@ -173,14 +173,35 @@ fn detect() -> Option<Engine> {
     if cfg!(not(windows)) {
         return None;
     }
-    Some(piper()?.unwrap_or(Engine::Sapi))
+    Some(piper().unwrap_or(Engine::Sapi))
 }
 
 /// The configured Piper, if both the exe and the model are really there.
-fn piper() -> Option<Option<Engine>> {
+fn piper() -> Option<Engine> {
     let exe = piper_exe()?;
     let voice = piper_voice()?;
-    Some(Some(Engine::Piper { exe, voice }))
+    Some(Engine::Piper { exe, voice })
+}
+
+/// What the VOICE panel needs to set speech up in one click: is Piper ready,
+/// and if not, what is missing.
+pub fn piper_status() -> (bool, String) {
+    match piper() {
+        Some(Engine::Piper { voice, .. }) => {
+            let name = voice
+                .file_stem()
+                .and_then(|n| n.to_str())
+                .unwrap_or("voice");
+            (true, format!("Piper ready · {name}"))
+        }
+        _ => {
+            if piper_exe().is_some() {
+                (false, "Voice model missing (Piper found)".to_string())
+            } else {
+                (false, "Piper not installed".to_string())
+            }
+        }
+    }
 }
 
 fn home() -> Option<PathBuf> {

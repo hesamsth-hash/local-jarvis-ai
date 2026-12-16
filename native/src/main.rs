@@ -33,6 +33,7 @@ mod memory;
 mod orb;
 mod reminders;
 mod screen;
+mod setup;
 mod stt;
 mod store;
 mod sys;
@@ -197,6 +198,18 @@ struct Jarvis {
     brain_url_input: String,
     brain_model_input: String,
     brain_key_input: String,
+    /// Test brain: a worker sends the result back for the panel.
+    brain_test_rx: Receiver<Result<String, String>>,
+    brain_test_tx: Sender<Result<String, String>>,
+    brain_testing: bool,
+    brain_test: Option<Result<String, String>>,
+    /// Voice and mic setup run from the panel: state and its result.
+    setup_rx: Receiver<Result<String, String>>,
+    setup_tx: Sender<Result<String, String>>,
+    setup_running: bool,
+    setup_result: Option<Result<String, String>>,
+    /// True while the VOICE check panel is open.
+    voice_check_open: bool,
     mic: Option<audio::Mic>,
     mic_error: Option<String>,
     mic_reported: bool,
@@ -238,6 +251,8 @@ impl Jarvis {
         let (reply_tx, reply_rx) = channel();
         let (local_tx, local_rx) = channel();
         let (stream_tx, stream_rx) = channel();
+        let (brain_test_tx, brain_test_rx) = channel();
+        let (setup_tx, setup_rx) = channel();
 
         // A missing or busy microphone is not fatal: typing still works, and
         // the reason is shown rather than swallowed.
@@ -301,6 +316,15 @@ impl Jarvis {
             brain_url_input,
             brain_model_input,
             brain_key_input,
+            brain_test_rx,
+            brain_test_tx,
+            brain_testing: false,
+            brain_test: None,
+            setup_rx,
+            setup_tx,
+            setup_running: false,
+            setup_result: None,
+            voice_check_open: false,
             settings,
             mic,
             mic_error,
@@ -1022,6 +1046,25 @@ impl Jarvis {
                 Err(error) => self.push(false, error, true),
             }
         }
+        while let Ok(reply) = self.brain_test_rx.try_recv() {
+            self.brain_testing = false;
+            self.brain_test = Some(match &reply {
+                Ok(text) => Ok(self.scrub(text.clone())),
+                Err(error) => Err(self.scrub(error.clone())),
+            });
+            match reply {
+                Ok(text) => self.push(false, text, false),
+                Err(error) => self.push(false, error, true),
+            }
+        }
+        while let Ok(reply) = self.setup_rx.try_recv() {
+            self.setup_running = false;
+            self.setup_result = Some(reply.clone());
+            match reply {
+                Ok(text) => self.push(false, text, false),
+                Err(error) => self.push(false, error, true),
+            }
+        }
         while let Some(result) = self.stt.poll() {
             match self.stt_jobs.pop_front().unwrap_or(SttJob::Talk) {
                 SttJob::Talk => self.on_heard(ctx, result),
@@ -1264,13 +1307,39 @@ impl Jarvis {
             format!("{model_name} · {}", self.stt.language())
         };
 
+        let (piper_ok, piper_text) = tts::piper_status();
+        let whisper_ok = self.stt.model_installed();
+        let whisper_text = if whisper_ok {
+            format!("Whisper ready · {model_name}")
+        } else {
+            "Whisper model missing".to_string()
+        };
+        let mic_ok = self.mic.is_some();
+        let mic_check_text = if mic_ok {
+            "Microphone ready".to_string()
+        } else {
+            format!(
+                "Mic: {}",
+                self.mic_error
+                    .clone()
+                    .unwrap_or_else(|| "not available".to_string())
+            )
+        };
+        let brain_ok = self.brain.key.is_some()
+            || self.brain.url.contains("127.0.0.1")
+            || self.brain.url.contains("localhost");
+        let all_ready = brain_ok && piper_ok && mic_ok && whisper_ok;
+        let need_setup = !piper_ok || !whisper_ok;
+
         let mut save_brain = false;
+        let mut test_brain = false;
+        let mut run_setup = false;
         let mut pick: Option<&'static str> = None;
         let mut pick_voice: Option<std::path::PathBuf> = None;
         let mut pick_speed: Option<f32> = None;
 
         egui::SidePanel::left("readout")
-            .exact_width(250.0)
+            .exact_width(270.0)
             .resizable(false)
             .frame(panel_frame(14.0))
             .show(ctx, |ui| {
@@ -1298,6 +1367,17 @@ impl Jarvis {
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                // A short checklist on first start, until brain, voice and mic
+                // are all in place.
+                if !all_ready {
+                    section_label(ui, "GET STARTED");
+                    ui.add_space(4.0);
+                    checklist_line(ui, brain_ok, "Set a brain and its key");
+                    checklist_line(ui, piper_ok, "Pick the voice");
+                    checklist_line(ui, mic_ok && whisper_ok, "Allow the mic");
+                    ui.add_space(12.0);
+                }
+
                 // The brain sits at the top: it is the part you switch, so it
                 // must stay in view when the window is short.
                 section_label(ui, "BRAIN");
@@ -1347,8 +1427,28 @@ impl Jarvis {
                 field_label(ui, &key_label);
                 brain_field(ui, &mut self.brain_key_input, "paste the key here", true);
                 ui.add_space(4.0);
-                if ui.button("Save brain").clicked() {
-                    save_brain = true;
+                ui.horizontal(|ui| {
+                    if ui.button("Save brain").clicked() {
+                        save_brain = true;
+                    }
+                    if ui
+                        .add_enabled(!self.brain_testing, egui::Button::new("Test brain"))
+                        .clicked()
+                    {
+                        test_brain = true;
+                    }
+                });
+                if self.brain_testing {
+                    ui.label(RichText::new("Testing the brain…").size(9.5).color(DIM));
+                } else if let Some(result) = &self.brain_test {
+                    match result {
+                        Ok(text) => {
+                            ui.label(RichText::new(text).size(9.5).color(CYAN));
+                        }
+                        Err(error) => {
+                            ui.label(RichText::new(error).size(9.5).color(AMBER));
+                        }
+                    }
                 }
 
                 ui.add_space(12.0);
@@ -1401,12 +1501,13 @@ impl Jarvis {
                     row(ui, &label, &format!("{used:.0}/{:.0} GB", sys::gb(disk.total)));
                 }
                 if !self.stats.cpu_brand.is_empty() {
-                    let brand = if self.stats.cpu_brand.chars().count() > 26 {
-                        format!("{}…", self.stats.cpu_brand.chars().take(25).collect::<String>())
+                    let brand = if self.stats.cpu_brand.chars().count() > 30 {
+                        format!("{}…", self.stats.cpu_brand.chars().take(29).collect::<String>())
                     } else {
                         self.stats.cpu_brand.clone()
                     };
-                    ui.label(RichText::new(brand).size(9.5).color(DIM));
+                    ui.label(RichText::new(brand).size(9.5).color(DIM))
+                        .on_hover_text(self.stats.cpu_brand.clone());
                 }
 
                 ui.add_space(12.0);
@@ -1483,6 +1584,45 @@ impl Jarvis {
                     }
                     ui.label(RichText::new("less is faster").size(9.0).color(DIM));
                 });
+                // One place to see what is missing and fetch it, no commands.
+                ui.add_space(4.0);
+                if ui
+                    .small_button(if self.voice_check_open {
+                        "Hide voice & mic check"
+                    } else {
+                        "Check voice & mic"
+                    })
+                    .clicked()
+                {
+                    self.voice_check_open = !self.voice_check_open;
+                }
+                if self.voice_check_open {
+                    ui.add_space(2.0);
+                    check_line(ui, piper_ok, &piper_text);
+                    check_line(ui, whisper_ok, &whisper_text);
+                    check_line(ui, mic_ok, &mic_check_text);
+                    if need_setup {
+                        if self.setup_running {
+                            ui.label(
+                                RichText::new("Downloading voice and mic files…")
+                                    .size(9.5)
+                                    .color(AMBER),
+                            );
+                        } else if ui.button("Run setup").clicked() {
+                            run_setup = true;
+                        }
+                    }
+                    if let Some(result) = &self.setup_result {
+                        match result {
+                            Ok(text) => {
+                                ui.label(RichText::new(text).size(9.5).color(CYAN));
+                            }
+                            Err(error) => {
+                                ui.label(RichText::new(error).size(9.5).color(AMBER));
+                            }
+                        }
+                    }
+                }
 
                 ui.add_space(12.0);
                 section_label(ui, "SYSTEM");
@@ -1527,6 +1667,12 @@ impl Jarvis {
             self.settings.speed = Some(set);
             self.settings.save();
         }
+        if test_brain {
+            self.test_brain(ctx);
+        }
+        if run_setup {
+            self.run_setup(ctx);
+        }
         if save_brain {
             self.apply_brain();
             let key = if self.brain.key.is_some() {
@@ -1540,6 +1686,49 @@ impl Jarvis {
                 false,
             );
         }
+    }
+
+    /// Send one small line to the brain with the values in the panel, without
+    /// saving them, so a new key or model can be checked first.
+    fn test_brain(&mut self, ctx: &egui::Context) {
+        let clean = |text: &str| {
+            let text = text.trim();
+            (!text.is_empty()).then(|| text.to_string())
+        };
+        let url = clean(&self.brain_url_input).unwrap_or_else(|| self.brain.url.clone());
+        let model = clean(&self.brain_model_input).unwrap_or_else(|| self.brain.model.clone());
+        let key = clean(&self.brain_key_input);
+        self.brain_testing = true;
+        self.brain_test = None;
+        let tx = self.brain_test_tx.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = brain::ping(&url, &model, key.as_deref());
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+    }
+
+    /// Download what is missing for speech: Piper when it is absent, Whisper
+    /// when its model file is absent.
+    fn run_setup(&mut self, ctx: &egui::Context) {
+        if self.setup_running {
+            return;
+        }
+        let need_whisper = !self.stt.model_installed();
+        let (piper_ok, _) = tts::piper_status();
+        let need_piper = !piper_ok;
+        if !need_whisper && !need_piper {
+            self.push(
+                false,
+                "The voice and mic files are already installed.".to_string(),
+                false,
+            );
+            return;
+        }
+        self.setup_running = true;
+        self.setup_result = None;
+        setup::run(need_whisper, need_piper, self.setup_tx.clone(), ctx.clone());
     }
 
     /// Point the console at one of the known brains, keeping the model a cloud
@@ -1810,21 +1999,56 @@ fn brain_field(ui: &mut egui::Ui, value: &mut String, hint: &str, secret: bool) 
     );
 }
 
-/// Label and value on one line, no bar.
+/// Label and value on one line, no bar. A value too long for the column is cut
+/// and marked; hover shows the whole value.
 fn row(ui: &mut egui::Ui, label: &str, value: &str) {
-    // The value is right-aligned, so a long one would run into its label: cut
-    // it to what the 250 px column holds and mark the cut.
-    let room = 36usize.saturating_sub(label.chars().count() + 1);
-    let value = if value.chars().count() > room {
+    let room = 40usize.saturating_sub(label.chars().count() + 1);
+    let full = value.to_string();
+    let shown = if value.chars().count() > room {
         format!("{}…", value.chars().take(room.saturating_sub(1)).collect::<String>())
     } else {
-        value.to_string()
+        full.clone()
     };
     ui.horizontal(|ui| {
         ui.label(RichText::new(label).size(9.5).color(DIM).monospace());
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(RichText::new(&value).size(9.5).color(TEXT).monospace());
+            ui.label(RichText::new(&shown).size(9.5).color(TEXT).monospace())
+                .on_hover_text(full);
         });
+    });
+}
+
+/// One line of the first-run checklist.
+fn checklist_line(ui: &mut egui::Ui, done: bool, text: &str) {
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(if done { "DONE" } else { "TODO" })
+                .size(8.5)
+                .monospace()
+                .color(if done { CYAN } else { AMBER }),
+        );
+        ui.label(
+            RichText::new(text)
+                .size(9.5)
+                .color(if done { DIM } else { TEXT }),
+        );
+    });
+}
+
+/// One line of the voice and mic check.
+fn check_line(ui: &mut egui::Ui, ok: bool, text: &str) {
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(if ok { "OK" } else { "MISSING" })
+                .size(8.5)
+                .monospace()
+                .color(if ok { CYAN } else { AMBER }),
+        );
+        ui.label(
+            RichText::new(text)
+                .size(9.5)
+                .color(if ok { DIM } else { TEXT }),
+        );
     });
 }
 

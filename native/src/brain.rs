@@ -228,7 +228,7 @@ pub fn chat_turn_stream(
                 .get("message")
                 .and_then(|m| m.as_str())
                 .unwrap_or("unknown error");
-            failure = Some(format!("The brain refused: {message}"));
+            failure = Some(explain(message));
             return;
         }
         let Some(delta) = value
@@ -363,10 +363,10 @@ fn http_sse(
 
     if !status_line.contains(" 200") {
         let _ = stream.read_to_end(&mut body_rest);
-        return Err(format!(
+        return Err(explain(&format!(
             "{status_line}: {}",
             truncate(&String::from_utf8_lossy(&body_rest), 220)
-        ));
+        )));
     }
     if !lower.contains("text/event-stream") {
         stream
@@ -538,7 +538,7 @@ fn parse_turn(raw: &str) -> Result<TurnResult, String> {
             .and_then(|m| m.as_str())
             .map(str::to_string)
             .unwrap_or_else(|| err.to_string());
-        return Err(format!("The brain refused: {message}"));
+        return Err(explain(&message));
     }
 
     let choice = value.get("choices").and_then(|c| c.get(0));
@@ -618,6 +618,21 @@ mod tests {
     }
 
     #[test]
+    fn explains_a_missing_key_in_plain_words() {
+        let raw = r#"{"error":{"message":"You didn't provide an API Key. You need to provide your API key in an Authorization header"}}"#;
+        let text = explain(raw);
+        assert!(text.starts_with("Key missing or wrong"));
+        assert!(text.contains("Save brain"));
+    }
+
+    #[test]
+    fn explains_no_internet_and_bad_model() {
+        assert!(explain("curl: (6) Could not resolve host: api.groq.com").starts_with("No internet"));
+        assert!(explain("HTTP/1.1 404 Not Found: model_not_found").starts_with("That model was not found"));
+        assert!(explain("HTTP/1.1 429 Too Many Requests").starts_with("The provider's limit"));
+    }
+
+    #[test]
     fn decodes_a_chunked_body() {
         let mut decoder = Chunked::new();
         let mut out = Vec::new();
@@ -633,6 +648,78 @@ mod tests {
         let done = feed_lines(b"data: {\"a\":1}\n\ndata: [DONE]\n", &mut line, &mut on_event);
         assert!(done);
         assert_eq!(seen, vec!["{\"a\":1}".to_string()]);
+    }
+}
+
+/// Turn a provider refusal or a curl failure into one plain sentence the user
+/// can act on: "Key missing or wrong", "No internet", and so on.
+pub fn explain(raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    let has = |needles: &[&str]| needles.iter().any(|needle| lower.contains(*needle));
+    if has(&[
+        "401",
+        "unauthorized",
+        "invalid_api_key",
+        "invalid api key",
+        "no auth credentials",
+        "incorrect api key",
+        "api key not valid",
+        "provide your api key",
+        "didn't provide an api key",
+        "missing api key",
+        "authentication",
+    ]) {
+        "Key missing or wrong. Paste a valid key in the BRAIN panel, then click Save brain.".to_string()
+    } else if has(&["429", "rate limit", "rate_limit", "too many requests", "resource_exhausted"]) {
+        "The provider's limit is reached. Wait a minute, or pick another brain.".to_string()
+    } else if has(&["402", "insufficient credits", "insufficient_quota", "needs credits", "paid credits"]) {
+        "This model needs paid credits on your account. Pick a free model or another brain.".to_string()
+    } else if has(&["404", "model_not_found", "unknown model", "no such model", "does not exist"]) {
+        "That model was not found. Check the MODEL name in the BRAIN panel.".to_string()
+    } else if has(&["403", "forbidden", "permission"]) {
+        "The provider refused access. Check the key, and that this model is free for your account.".to_string()
+    } else if has(&[
+        "timed out",
+        "timeout",
+        "could not resolve",
+        "failed to connect",
+        "couldn't connect",
+        "connection refused",
+        "network is unreachable",
+        "name or service not known",
+        "curl: (6)",
+        "curl: (7)",
+        "curl: (28)",
+    ]) {
+        "No internet, or the provider can't be reached. Check the connection and try again.".to_string()
+    } else if has(&["500", "502", "503", "529", "overloaded", "service unavailable", "bad gateway", "internal server error"]) {
+        "The provider is busy or down. Try again in a moment.".to_string()
+    } else {
+        format!("The brain refused the request: {}", truncate(raw, 160))
+    }
+}
+
+/// One small request with no tools: does this brain answer with the settings
+/// as typed? Used by the Test brain button.
+pub fn ping(url: &str, model: &str, key: Option<&str>) -> Result<String, String> {
+    let body = serde_json::json!({
+        "model": model,
+        "stream": false,
+        "messages": [{ "role": "user", "content": "Reply with one short word: OK" }],
+    })
+    .to_string();
+    let payload = http_post(url, &body, key)?;
+    let text = String::from_utf8_lossy(&payload);
+    match parse_turn(&text)? {
+        TurnResult::Final(answer) => {
+            let first = answer.lines().next().unwrap_or("").trim();
+            if first.is_empty() {
+                Ok("The brain answered.".to_string())
+            } else {
+                Ok(format!("The brain answered: {}", truncate(first, 60)))
+            }
+        }
+        TurnResult::ToolCalls(_) => Ok("The brain answered.".to_string()),
     }
 }
 
@@ -705,10 +792,10 @@ fn http_post(url: &str, body: &str, key: Option<&str>) -> Result<Vec<u8>, String
         body_bytes = dechunk(&body_bytes);
     }
     if !status_line.contains(" 200") {
-        return Err(format!(
+        return Err(explain(&format!(
             "{status_line}: {}",
             truncate(&String::from_utf8_lossy(&body_bytes), 220)
-        ));
+        )));
     }
     Ok(body_bytes)
 }
@@ -796,7 +883,7 @@ fn curl_sse(
     if !status.success() {
         let text = String::from_utf8_lossy(&plain).to_string();
         let text = if text.trim().is_empty() { noise } else { text };
-        return Err(format!("The brain refused the request: {}", truncate(&text, 220)));
+        return Err(explain(&text));
     }
     if streamed || plain.trim_ascii().is_empty() {
         return Ok(SseOutcome::Streamed);
@@ -820,7 +907,7 @@ fn curl_post(url: &str, body: &str, key: Option<&str>) -> Result<Vec<u8>, String
     if !output.status.success() {
         let noise = String::from_utf8_lossy(&output.stderr).to_string();
         let text = if text.trim().is_empty() { noise } else { text };
-        return Err(format!("The brain refused the request: {}", truncate(&text, 220)));
+        return Err(explain(&text));
     }
     Ok(output.stdout)
 }
