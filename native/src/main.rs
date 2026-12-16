@@ -1449,7 +1449,7 @@ impl Jarvis {
                         .find(|voice| voice.name == current_name)
                         .map(|voice| voice.label.clone())
                         .unwrap_or_else(|| current_name.to_string());
-                    egui::ComboBox::from_id_source("voice-picker")
+                    egui::ComboBox::from_id_salt("voice-picker")
                         .selected_text(RichText::new(selected).size(10.0).color(TEXT))
                         .width(190.0)
                         .show_ui(ui, |ui| {
