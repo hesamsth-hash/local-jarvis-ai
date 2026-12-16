@@ -18,9 +18,9 @@
       -Proxy 127.0.0.1:10808
 
   Flags:
-      -Voice en_US-ljspeech-medium   pick another Piper voice (en_US-lessac-medium,
-                                     en_GB-alba-medium, ...). The male Lessac
-                                     voice is the default.
+      -Voice en_US-lessac-medium    pick another Piper voice (en_GB-alba-medium,
+                                     en_US-ryan-high, ...). The male British
+                                     voice en_GB-alan-medium is the default.
       -LongModel                     ggml-small.en.bin instead of base (~466 MB)
       -SkipWhisper                   only set up speaking
       -SkipPiper                     only set up hearing
@@ -30,7 +30,7 @@
 
 [CmdletBinding()]
 param(
-    [string]$Voice = "en_US-lessac-medium",
+    [string]$Voice = "en_GB-alan-medium",
     [switch]$SkipWhisper,
     [switch]$SkipPiper,
     [switch]$LongModel,

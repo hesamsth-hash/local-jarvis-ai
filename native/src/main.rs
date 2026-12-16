@@ -257,8 +257,9 @@ impl Jarvis {
         if let Some(model) = &settings.llm_model {
             brain.model = model.clone();
         }
-        if let Some(key) = &settings.llm_key {
-            brain.key = Some(key.clone());
+        // The key saved for this exact brain wins over the environment one.
+        if let Some(key) = settings.key_for(&brain.url) {
+            brain.key = Some(key);
         }
 
         // The side-panel fields start on what the brain is using now.
@@ -323,13 +324,29 @@ impl Jarvis {
     fn push(&mut self, from_user: bool, text: String, error: bool) {
         self.turns.push(Turn {
             from_user,
-            text,
+            text: self.scrub(text),
             error,
         });
         if self.turns.len() > MAX_TURNS {
             self.turns.drain(..self.turns.len() - MAX_TURNS);
         }
         store::save_history(&self.turns);
+    }
+
+    /// Take any saved brain key out of a line, so it can never reach the
+    /// transcript or the history file, even when a provider echoes it back.
+    fn scrub(&self, text: String) -> String {
+        let mut out = text;
+        let mut secrets: Vec<&String> = self.settings.llm_keys.values().collect();
+        if let Some(key) = &self.brain.key {
+            secrets.push(key);
+        }
+        for secret in secrets {
+            if secret.len() >= 8 && out.contains(secret.as_str()) {
+                out = out.replace(secret.as_str(), "•••");
+            }
+        }
+        out
     }
 
     /// Send a line to the brain. Runs on a worker thread; the answer arrives
@@ -1308,8 +1325,18 @@ impl Jarvis {
                 brain_field(ui, &mut self.brain_url_input, "http://127.0.0.1:5001/v1/chat/completions", false);
                 field_label(ui, "MODEL");
                 brain_field(ui, &mut self.brain_model_input, "model name", false);
-                field_label(ui, "KEY (optional)");
-                brain_field(ui, &mut self.brain_key_input, "bearer token", true);
+                // The key belongs to the brain shown above. It is masked here,
+                // entered only in this box, and never printed in the transcript.
+                let key_label = match brain::PROVIDERS.iter().find(|p| p.url == self.brain.url)
+                {
+                    Some(provider) if !provider.key_env.is_empty() => {
+                        format!("KEY · {}", provider.key_env)
+                    }
+                    Some(_) => "KEY (not needed)".to_string(),
+                    None => "KEY (optional)".to_string(),
+                };
+                field_label(ui, &key_label);
+                brain_field(ui, &mut self.brain_key_input, "paste the key here", true);
                 ui.add_space(4.0);
                 if ui.button("Save brain").clicked() {
                     save_brain = true;
@@ -1432,6 +1459,16 @@ impl Jarvis {
         }
         if save_brain {
             self.apply_brain();
+            let key = if self.brain.key.is_some() {
+                "The key is saved for this brain and stays hidden."
+            } else {
+                "No key is set."
+            };
+            self.push(
+                false,
+                format!("Brain saved: {}. {key}", self.brain.display()),
+                false,
+            );
         }
     }
 
@@ -1440,11 +1477,17 @@ impl Jarvis {
     fn switch_brain(&mut self, provider: &brain::Provider, model: Option<String>) {
         self.brain.url = provider.url.to_string();
         self.brain.model = model.unwrap_or_else(|| provider.model.to_string());
+        // Each brain keeps its own key, so switching never sends one to another.
+        self.brain.key = self
+            .settings
+            .key_for(&self.brain.url)
+            .or_else(|| brain::LlmConfig::from_env().key);
         self.settings.llm_url = Some(self.brain.url.clone());
         self.settings.llm_model = Some(self.brain.model.clone());
         self.settings.save();
         self.brain_url_input = self.brain.url.clone();
         self.brain_model_input = self.brain.model.clone();
+        self.brain_key_input = self.brain.key.clone().unwrap_or_default();
     }
 
     /// Take the three fields from the side panel, use them at once, and save
@@ -1465,10 +1508,10 @@ impl Jarvis {
 
         self.brain.url = url.clone().unwrap_or(env.url);
         self.brain.model = model.clone().unwrap_or(env.model);
-        self.brain.key = key.clone().or(env.key);
+        self.settings.set_key(&self.brain.url, key.clone());
+        self.brain.key = key.or(env.key);
         self.settings.llm_url = url;
         self.settings.llm_model = model;
-        self.settings.llm_key = key;
         self.settings.save();
 
         // Show what is really in use, not what was typed.

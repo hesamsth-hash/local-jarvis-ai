@@ -9,8 +9,9 @@
 //             JARVIS_PIPER_VOICE   the .onnx model (its .onnx.json sits beside it)
 //             JARVIS_PIPER_LENGTH_SCALE   1.0 normal, <1 faster (clamped 0.5–2.0)
 //   Defaults: %USERPROFILE%\.jarvis\piper\piper.exe
-//             %USERPROFILE%\.jarvis\models\en_US-lessac-medium.onnx  (male)
-//             %USERPROFILE%\.jarvis\models\en_US-ljspeech-medium.onnx  (older)
+//             %USERPROFILE%\.jarvis\models\en_GB-alan-medium.onnx    (male, British)
+//             %USERPROFILE%\.jarvis\models\en_US-lessac-medium.onnx  (female, older setup)
+//             %USERPROFILE%\.jarvis\models\en_US-ljspeech-medium.onnx  (female, older)
 //             length_scale 0.85 — a little faster than normal, the way JARVIS talks
 //
 // The speed can be changed while the console runs, with `/speed 0.8` for
@@ -20,7 +21,9 @@
 //   powershell -ExecutionPolicy Bypass -File native\setup-voice.ps1
 //
 // Piper and SAPI both run as child processes, so the UI thread never blocks:
-// lines are queued to one worker thread that speaks them in order.
+// lines are queued to one worker thread that makes the wavs in order. A second
+// thread plays each wav through the Windows sound API, so it starts with no
+// pause, and the next sentence is made while the current one is heard.
 //
 // Piper runs warm. Loading the 63 MB voice costs about 2.7 s, which would be
 // paid on every single answer, so one process is started at the first reply and
@@ -32,7 +35,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::mpsc::{channel, Sender};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -84,6 +87,11 @@ impl Speaker {
 
         let label = engine.label();
         let (jobs, job_rx) = channel::<(String, u64)>();
+        let (wavs, wav_rx) = channel::<(PathBuf, u64)>();
+        // One thread turns text into wavs, a second plays them in order, so the
+        // next sentence is made while this one is heard and no silence falls
+        // between them.
+        thread::spawn(move || play_loop(wav_rx));
         thread::spawn(move || {
             // Load the voice now, while the console is still drawing, so even the
             // first answer skips the seconds the load costs.
@@ -97,7 +105,7 @@ impl Speaker {
                     eprintln!("speech: dropped a line that was stopped while it waited");
                     continue;
                 }
-                speak(&engine, &text, queued_at, &mut warm);
+                speak(&engine, &text, queued_at, &mut warm, &wavs);
             }
             // Dropping the last warm process kills it: see `impl Drop for Warm`.
             drop(warm);
@@ -123,6 +131,8 @@ impl Speaker {
     pub fn stop(&self) {
         // Bump first: a line that is still synthesising must not start playing.
         CANCEL.fetch_add(1, Ordering::SeqCst);
+        #[cfg(windows)]
+        winmm::silence();
         let pid = playing_slot().lock().ok().and_then(|mut slot| slot.take());
         if let Some(pid) = pid {
             kill(pid);
@@ -197,10 +207,15 @@ fn piper_voice() -> Option<PathBuf> {
         None => home()
             .map(|home| {
                 let base = home.join(".jarvis");
-                // A male voice first, then the older female one, so installs
-                // that only have ljspeech keep speaking. Ryan is not used: its
-                // sounds need a newer Piper than the one this app ships with.
-                let names = ["en_US-lessac-medium.onnx", "en_US-ljspeech-medium.onnx"];
+                // Alan is the male British voice, close to JARVIS. The older
+                // female voices stay as fallbacks, so installs that only have
+                // them keep speaking. Ryan is not used: its sounds need a newer
+                // Piper than the one this app ships with.
+                let names = [
+                    "en_GB-alan-medium.onnx",
+                    "en_US-lessac-medium.onnx",
+                    "en_US-ljspeech-medium.onnx",
+                ];
                 let folders = ["models", "voices", "piper"];
                 let mut paths = Vec::new();
                 for name in names {
@@ -254,16 +269,16 @@ pub fn report() -> String {
         }
         None => out.push_str(
             "\nvoice        not found (default: %USERPROFILE%\\.jarvis\\models\\\
-             en_US-ljspeech-medium.onnx)",
+             en_GB-alan-medium.onnx)",
         ),
     }
     out.push_str(&format!("\nlength_scale {:.2}", speed()));
     out
 }
 
-/// `--voice-test`: speak two short lines through the same worker the window
-/// uses, timing each, so the warm path can be measured without a window, a mic
-/// or a model behind it.
+/// `--voice-test`: speak two short lines and six long ones, one sentence at a
+/// time the way the window does it, timing each, so the pacing can be measured
+/// without a mic or a model behind it.
 pub fn self_test() -> String {
     let Some(engine) = detect() else {
         return "SPEAK        none".to_string();
@@ -273,20 +288,82 @@ pub fn self_test() -> String {
     let lines = [
         "Warm check one. The reactor is stable.",
         "Warm check two. Same process, second line.",
+        "The reactor core is stable and holding at ninety four percent efficiency, with no unusual drift in the magnetic field.",
+        "Cooling loop two is running slightly warmer than the rest, so I have moved some of the load to loop three for balance.",
+        "The local model answered the last six questions in under a second each, which is well inside the limit we set together.",
+        "Network traffic looks normal, and the backup job you scheduled finished at three in the morning without any errors at all.",
+        "Memory use is at five gigabytes of sixteen, so there is plenty of room if you want to load a larger model this evening.",
+        "I will keep watching the temperature, and I will tell you at once if it rises above the line we agreed on last week.",
     ];
     let mut warm: Option<Warm> = None;
+    let mut audio = 0.0;
+    let mut synth = 0.0;
     for (index, line) in lines.iter().enumerate() {
-        let start = Instant::now();
-        speak(&engine, line, generation(), &mut warm);
-        out.push_str(&format!(
-            "\nline {}       {:.2}s",
-            index + 1,
-            start.elapsed().as_secs_f64()
-        ));
+        let made = Instant::now();
+        let wav = match &engine {
+            Engine::Piper { exe, voice } => {
+                speak_warm(exe, voice, speed(), line, &mut warm)
+                    .or_else(|| synth_piper(exe, voice, speed(), line))
+            }
+            Engine::Sapi => None,
+        };
+        let made = made.elapsed().as_secs_f64();
+        synth += made;
+        match wav {
+            Some(wav) => {
+                let seconds = wav_seconds(&wav);
+                audio += seconds;
+                let played = Instant::now();
+                play(&wav);
+                let total = played.elapsed().as_secs_f64();
+                let _ = std::fs::remove_file(&wav);
+                out.push_str(&format!(
+                    "\nline {}  audio {:5.2}s  made {:4.2}s  played {:5.2}s  gap {:4.2}s",
+                    index + 1,
+                    seconds,
+                    made,
+                    total,
+                    (total - seconds).max(0.0)
+                ));
+            }
+            None => {
+                let played = Instant::now();
+                speak_sapi(line);
+                out.push_str(&format!(
+                    "\nline {}  sapi voice  {:5.2}s",
+                    index + 1,
+                    played.elapsed().as_secs_f64()
+                ));
+            }
+        }
     }
     drop(warm);
-    out.push_str("\n             line 1 pays the voice load, line 2 is the warm cost");
+    out.push_str(&format!(
+        "\n             audio {audio:.2}s, made {synth:.2}s ({:.2}x real time)",
+        synth / audio.max(0.01)
+    ));
     out
+}
+
+/// Length of a RIFF wav in seconds, read from its header.
+fn wav_seconds(wav: &Path) -> f64 {
+    let Ok(bytes) = std::fs::read(wav) else {
+        return 0.0;
+    };
+    if bytes.len() < 44 {
+        return 0.0;
+    }
+    let rate = u32::from_le_bytes([bytes[28], bytes[29], bytes[30], bytes[31]]) as f64;
+    let mut at = 12usize;
+    while at + 8 <= bytes.len() {
+        let id = &bytes[at..at + 4];
+        let size = u32::from_le_bytes([bytes[at + 4], bytes[at + 5], bytes[at + 6], bytes[at + 7]]);
+        if id == b"data" {
+            return size as f64 / rate.max(1.0);
+        }
+        at += 8 + size as usize;
+    }
+    0.0
 }
 
 /// The speaking speed: 1.0 is Piper's own pace, less is faster. The environment
@@ -329,7 +406,13 @@ fn cancelled(gen: u64) -> bool {
     generation() != gen
 }
 
-fn speak(engine: &Engine, text: &str, gen: u64, warm: &mut Option<Warm>) {
+fn speak(
+    engine: &Engine,
+    text: &str,
+    gen: u64,
+    warm: &mut Option<Warm>,
+    out: &Sender<(PathBuf, u64)>,
+) {
     // Spoken lines are prose, not markup: drop markdown noise and newlines.
     let line = text
         .replace(['*', '`', '#'], "")
@@ -342,7 +425,8 @@ fn speak(engine: &Engine, text: &str, gen: u64, warm: &mut Option<Warm>) {
     match engine {
         Engine::Piper { exe, voice } => {
             let speed = speed();
-            if speak_warm(exe, voice, speed, line, warm, gen) {
+            if let Some(wav) = speak_warm(exe, voice, speed, line, warm) {
+                queue_wav(out, wav, gen);
                 return;
             }
             if cancelled(gen) {
@@ -350,8 +434,10 @@ fn speak(engine: &Engine, text: &str, gen: u64, warm: &mut Option<Warm>) {
                 return;
             }
             eprintln!("speech: warm Piper unavailable, synthesizing one-shot");
-            if !speak_piper(exe, voice, speed, line) && !cancelled(gen) {
-                speak_sapi(line);
+            match synth_piper(exe, voice, speed, line) {
+                Some(wav) => queue_wav(out, wav, gen),
+                None if !cancelled(gen) => speak_sapi(line),
+                None => {}
             }
         }
         Engine::Sapi => {
@@ -426,9 +512,8 @@ impl Warm {
         })
     }
 
-    /// One line in, one played wav out. False means the process is unusable.
-    /// True is also returned when the line was stopped on purpose.
-    fn say(&mut self, text: &str, gen: u64) -> bool {
+    /// One line in, one finished wav out. None means the process is unusable.
+    fn synth(&mut self, text: &str) -> Option<PathBuf> {
         self.seq += 1;
         let wav = std::env::temp_dir().join(format!(
             "jarvis-speech-{}-{}.wav",
@@ -443,21 +528,17 @@ impl Warm {
             json_string(&wav.display().to_string())
         );
         if self.stdin.write_all(request.as_bytes()).is_err() || self.stdin.flush().is_err() {
-            return false;
+            return None;
         }
 
         // The wav says for itself when it is finished: see wait_for_wav.
-        let ok = wait_for_wav(&wav, &mut self.child);
-        // A stop while the wav was still being written: drop it unplayed.
-        if cancelled(gen) {
+        if wait_for_wav(&wav, &mut self.child) {
+            Some(wav)
+        } else {
             let _ = std::fs::remove_file(&wav);
-            return true;
+            None
         }
-        let played = ok && play(&wav);
-        let _ = std::fs::remove_file(&wav);
-        played
     }
-
 }
 
 /// Never leave a Piper process behind: dropping the warm process kills it, so a
@@ -477,8 +558,7 @@ fn speak_warm(
     speed: f32,
     text: &str,
     warm: &mut Option<Warm>,
-    gen: u64,
-) -> bool {
+) -> Option<PathBuf> {
     // A speed change takes effect at once: the old process used the old pace.
     if warm.as_ref().is_some_and(|process| process.speed != speed) {
         *warm = None;
@@ -486,21 +566,33 @@ fn speak_warm(
     if warm.is_none() {
         *warm = Warm::start(exe, voice, speed);
     }
-    if warm.as_mut().is_some_and(|process| process.say(text, gen)) {
-        return true;
-    }
-    // A stop killed the process on purpose: don't start it again for this line.
-    if cancelled(gen) {
-        *warm = None;
-        return true;
+    if let Some(wav) = warm.as_mut().and_then(|process| process.synth(text)) {
+        return Some(wav);
     }
     // Died or wedged: one fresh process, then let the caller fall back.
     *warm = Warm::start(exe, voice, speed);
-    let ok = warm.as_mut().is_some_and(|process| process.say(text, gen));
-    if !ok {
+    let wav = warm.as_mut().and_then(|process| process.synth(text));
+    if wav.is_none() {
         *warm = None;
     }
-    ok
+    wav
+}
+
+/// Hand a finished wav to the player, unless the reply was stopped meanwhile.
+fn queue_wav(out: &Sender<(PathBuf, u64)>, wav: PathBuf, gen: u64) {
+    if cancelled(gen) || out.send((wav.clone(), gen)).is_err() {
+        let _ = std::fs::remove_file(&wav);
+    }
+}
+
+/// Play the wavs in the order they were made, and delete each after it ends.
+fn play_loop(rx: Receiver<(PathBuf, u64)>) {
+    while let Ok((wav, gen)) = rx.recv() {
+        if !cancelled(gen) && !play(&wav) {
+            eprintln!("speech: couldn't play {}", wav.display());
+        }
+        let _ = std::fs::remove_file(&wav);
+    }
 }
 
 /// Wait for the wav to be finished. Piper's log wording is not part of this —
@@ -564,9 +656,14 @@ fn json_string(text: &str) -> String {
     format!("\"{out}\"")
 }
 
-/// Returns true only when Piper produced a wav and it was played.
-fn speak_piper(exe: &Path, voice: &Path, speed: f32, text: &str) -> bool {
-    let wav = std::env::temp_dir().join(format!("jarvis-speech-{}.wav", std::process::id()));
+/// One-shot Piper, for when the warm process died: returns the finished wav.
+fn synth_piper(exe: &Path, voice: &Path, speed: f32, text: &str) -> Option<PathBuf> {
+    static ONESHOT: AtomicU64 = AtomicU64::new(0);
+    let wav = std::env::temp_dir().join(format!(
+        "jarvis-speech-{}-once-{}.wav",
+        std::process::id(),
+        ONESHOT.fetch_add(1, Ordering::Relaxed)
+    ));
     let _ = std::fs::remove_file(&wav);
 
     let mut command = Command::new(exe);
@@ -588,7 +685,7 @@ fn speak_piper(exe: &Path, voice: &Path, speed: f32, text: &str) -> bool {
         Ok(child) => child,
         Err(error) => {
             eprintln!("speech: couldn't start Piper ({error})");
-            return false;
+            return None;
         }
     };
 
@@ -617,16 +714,13 @@ fn speak_piper(exe: &Path, voice: &Path, speed: f32, text: &str) -> bool {
         }
     }
     if !ok {
-        return false;
+        return None;
     }
     if !wav.is_file() {
         eprintln!("speech: Piper produced no audio");
-        return false;
+        return None;
     }
-
-    let played = play(&wav);
-    let _ = std::fs::remove_file(&wav);
-    played
+    Some(wav)
 }
 
 /// Wait for the child, but never forever: kill it at the deadline.
@@ -654,10 +748,52 @@ fn finish(child: &mut Child) -> bool {
     }
 }
 
+/// Play one wav and return when it has ended. The Windows sound API does this
+/// in the calling thread; a PowerShell start costs about 1.9 s on this machine,
+/// which would be that much silence before every sentence. Anything the API
+/// refuses still gets played the PowerShell way.
 fn play(wav: &Path) -> bool {
+    #[cfg(windows)]
+    if winmm::play(wav) {
+        return true;
+    }
     let path = wav.display().to_string().replace('\'', "''");
     let script = format!("$p = New-Object System.Media.SoundPlayer '{path}'; $p.PlaySync()");
     powershell(&script)
+}
+
+/// The sound API, called directly: no helper process, no start-up pause.
+#[cfg(windows)]
+mod winmm {
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+
+    #[link(name = "winmm")]
+    extern "system" {
+        fn PlaySoundW(sound: *const u16, module: *const u16, flags: u32) -> i32;
+    }
+
+    const SND_FILENAME: u32 = 0x0002_0000;
+    const SND_SYNC: u32 = 0x0000;
+    const SND_NODEFAULT: u32 = 0x0002;
+
+    pub fn play(path: &Path) -> bool {
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        unsafe {
+            PlaySoundW(
+                wide.as_ptr(),
+                std::ptr::null(),
+                SND_FILENAME | SND_SYNC | SND_NODEFAULT,
+            ) != 0
+        }
+    }
+
+    /// Cut whatever is playing now.
+    pub fn silence() {
+        unsafe {
+            PlaySoundW(std::ptr::null(), std::ptr::null(), 0);
+        }
+    }
 }
 
 fn speak_sapi(text: &str) {
