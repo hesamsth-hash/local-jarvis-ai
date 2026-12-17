@@ -90,7 +90,6 @@ mod vault {
     }
 
     pub fn put(name: &str, secret: &str) -> bool {
-        eprintln!("vault::put start target={}", name);
         let mut target = wide(&target(name));
         let mut user = wide("jarvis");
         let mut blob: Vec<u8> = secret
@@ -111,16 +110,7 @@ mod vault {
             target_alias: ptr::null_mut(),
             user_name: user.as_mut_ptr(),
         };
-        let ok = unsafe { CredWriteW(&cred, 0) != 0 };
-        if !ok {
-            eprintln!(
-                "vault::put CredWriteW failed: {}",
-                std::io::Error::last_os_error()
-            );
-        } else {
-            eprintln!("vault::put CredWriteW ok");
-        }
-        ok
+        unsafe { CredWriteW(&cred, 0) != 0 }
     }
 
     pub fn get(name: &str) -> Option<String> {
@@ -208,12 +198,9 @@ impl Settings {
             speech_on: true,
             ..Settings::default()
         };
-        eprintln!("store::load path={}", path("config.json").display());
         let Some(value) = read("config.json") else {
-            eprintln!("store::load no config");
             return settings;
         };
-        eprintln!("store::load has llm_key={}", value.get("llm_key").is_some());
         if let Some(on) = value.get("speech_on").and_then(Value::as_bool) {
             settings.speech_on = on;
         }
@@ -259,11 +246,11 @@ impl Settings {
                 settings.llm_keys.insert(host.clone(), key);
             }
         }
+        settings.speed = value.get("speed").and_then(Value::as_f64).map(|v| v as f32);
+        settings.voice = text_field(&value, "voice");
         if moved {
             settings.save();
         }
-        settings.speed = value.get("speed").and_then(Value::as_f64).map(|v| v as f32);
-        settings.voice = text_field(&value, "voice");
         settings
     }
 
