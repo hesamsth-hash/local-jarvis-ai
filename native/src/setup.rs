@@ -140,7 +140,7 @@ mod tests {
     #[test]
     fn cuts_a_very_long_log_line() {
         let log = format!("start\n{}", "x".repeat(500));
-        let out = tail(&log, 5);
+        let out = tail(&log, 1);
         assert!(out.starts_with('x'));
         assert!(out.ends_with('…'));
         assert!(out.chars().count() <= 141);
