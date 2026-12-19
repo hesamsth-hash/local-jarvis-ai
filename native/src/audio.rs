@@ -34,12 +34,14 @@ pub struct Mic {
 impl Mic {
     pub fn open() -> Result<Self, String> {
         let host = cpal::default_host();
-        let device = host
-            .default_input_device()
-            .ok_or_else(|| "No microphone was found on this PC.".to_string())?;
-        let supported = device
-            .default_input_config()
-            .map_err(|e| format!("The microphone has no usable input format: {e}"))?;
+        let device = host.default_input_device().ok_or_else(|| {
+            "No microphone was found on this PC. Plug one in, then click Retry mic.".to_string()
+        })?;
+        let supported = device.default_input_config().map_err(|e| {
+            format!(
+                "The microphone has no usable input format: {e}. Check Windows Settings > System > Sound > Input, then click Retry mic."
+            )
+        })?;
 
         let format = supported.sample_format();
         let config: StreamConfig = supported.config();
@@ -87,15 +89,19 @@ impl Mic {
             }
             other => {
                 return Err(format!(
-                    "This microphone reports {other:?} samples, which JARVIS doesn't decode yet."
+                    "Unsupported microphone format ({other:?}). Set another microphone as the default input, then click Retry mic."
                 ))
             }
         }
-        .map_err(|e| format!("Couldn't open the microphone: {e}"))?;
+        .map_err(|e| {
+            format!(
+                "Couldn't open the microphone: {e}. Check Windows Settings > Privacy & security > Microphone, then click Retry mic."
+            )
+        })?;
 
         stream
             .play()
-            .map_err(|e| format!("Couldn't start the microphone: {e}"))?;
+            .map_err(|e| format!("Couldn't start the microphone: {e}. Check the microphone in Windows Sound settings, then click Retry mic."))?;
 
         Ok(Self {
             _stream: stream,
@@ -140,6 +146,58 @@ impl Mic {
     /// 0..1 input level, for the orb and the meter.
     pub fn level(&self) -> f32 {
         lock(&self.shared).level
+    }
+}
+
+/// A short reason and a fix hint for a microphone that failed to open, so the
+/// panel can say no device or blocked by Windows instead of only "unavailable".
+pub fn describe_error(raw: &str) -> (String, String) {
+    let lower = raw.to_lowercase();
+    let has = |needles: &[&str]| needles.iter().any(|needle| lower.contains(*needle));
+    if has(&["no microphone"]) {
+        (
+            "no device".to_string(),
+            "Plug in a microphone, then click Retry mic.".to_string(),
+        )
+    } else if has(&[
+        "access is denied",
+        "0x80070005",
+        "permission",
+        "denied",
+        "not allowed",
+        "privacy",
+        "unauthorized",
+    ]) {
+        (
+            "blocked by Windows".to_string(),
+            "Open Windows Settings > Privacy & security > Microphone, allow desktop apps to use it, then click Retry mic.".to_string(),
+        )
+    } else if has(&[
+        "no longer available",
+        "not found",
+        "unplugged",
+        "removed",
+        "disconnected",
+    ]) {
+        (
+            "device missing".to_string(),
+            "Reconnect the microphone, then click Retry mic.".to_string(),
+        )
+    } else if has(&["busy", "in use", "exclusive"]) {
+        (
+            "device busy".to_string(),
+            "Close the app that is using the microphone, then click Retry mic.".to_string(),
+        )
+    } else if has(&["format", "samples"]) {
+        (
+            "unsupported format".to_string(),
+            "Set another microphone as the default input in Windows Sound settings, then click Retry mic.".to_string(),
+        )
+    } else {
+        (
+            "cannot open".to_string(),
+            "Check the microphone in Windows Settings > System > Sound > Input, then click Retry mic.".to_string(),
+        )
     }
 }
 
@@ -204,4 +262,24 @@ fn resample(samples: &[f32], from: u32) -> Vec<f32> {
         out.push(a + (b - a) * frac);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::describe_error;
+
+    #[test]
+    fn names_the_mic_problem_and_the_fix() {
+        let (short, hint) = describe_error("No microphone was found on this PC.");
+        assert_eq!(short, "no device");
+        assert!(hint.contains("Plug in a microphone"));
+
+        let (short, hint) =
+            describe_error("Couldn't open the microphone: Access is denied. (0x80070005)");
+        assert_eq!(short, "blocked by Windows");
+        assert!(hint.contains("Privacy & security > Microphone"));
+
+        let (short, _) = describe_error("something else went wrong");
+        assert_eq!(short, "cannot open");
+    }
 }

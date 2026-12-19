@@ -15,6 +15,39 @@ use eframe::egui;
 /// The setup script, as text.
 const SCRIPT: &str = include_str!("../setup-voice.ps1");
 
+/// How many of the last log lines are shown in the panel when setup fails.
+const LOG_TAIL_LINES: usize = 12;
+/// The most characters of the log shown, so a long error cannot fill the panel.
+const LOG_TAIL_CHARS: usize = 700;
+const LOG_LINE_CHARS: usize = 140;
+
+/// The last non-empty lines of a setup log, each cut if it is too long and the
+/// whole cut if it is longer than the panel can show. The newest lines win.
+fn tail(text: &str, lines: usize) -> String {
+    let all: Vec<String> = text
+        .lines()
+        .map(|line| line.trim_end())
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            if line.chars().count() > LOG_LINE_CHARS {
+                format!(
+                    "{}…",
+                    line.chars().take(LOG_LINE_CHARS - 1).collect::<String>()
+                )
+            } else {
+                line.to_string()
+            }
+        })
+        .collect();
+    let skip = all.len().saturating_sub(lines);
+    let mut out = all[skip..].join("\n");
+    if out.chars().count() > LOG_TAIL_CHARS {
+        let cut = out.chars().count() - LOG_TAIL_CHARS;
+        out = format!("…{}", out.chars().skip(cut).collect::<String>());
+    }
+    out
+}
+
 fn folder() -> PathBuf {
     crate::store::folder()
 }
@@ -65,17 +98,51 @@ pub fn run(
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
             );
-            let _ = std::fs::write(&log, &text);
+            let code = output
+                .status
+                .code()
+                .map(|code| code.to_string())
+                .unwrap_or_else(|| "?".to_string());
+            let _ = std::fs::write(&log, format!("{text}\nExit code: {code}\n"));
             if output.status.success() {
                 Ok("Setup finished. Restart JARVIS to use the new voice and mic.".to_string())
             } else {
-                Err(format!(
-                    "Setup failed. Open {} to see why.",
-                    log.display()
-                ))
+                let last = tail(&text, LOG_TAIL_LINES);
+                if last.is_empty() {
+                    Err(format!(
+                        "Setup failed (exit code {code}). Open {} to see why.",
+                        log.display()
+                    ))
+                } else {
+                    Err(format!(
+                        "Setup failed (exit code {code}). Last log lines:\n{last}"
+                    ))
+                }
             }
         })();
         let _ = tx.send(result);
         ctx.request_repaint();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tail;
+
+    #[test]
+    fn keeps_only_the_last_log_lines() {
+        let log = "one\ntwo\n\nthree\nfour";
+        assert_eq!(tail(log, 2), "three\nfour");
+        assert_eq!(tail("", 5), "");
+        assert_eq!(tail("  \n\n ", 5), "");
+    }
+
+    #[test]
+    fn cuts_a_very_long_log_line() {
+        let log = format!("start\n{}", "x".repeat(500));
+        let out = tail(&log, 5);
+        assert!(out.starts_with('x'));
+        assert!(out.ends_with('…'));
+        assert!(out.chars().count() <= 141);
+    }
 }

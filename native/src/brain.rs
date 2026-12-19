@@ -70,7 +70,10 @@ fn env_key() -> Option<String> {
 /// serves the same OpenAI-compatible shape, so only the address, the model and
 /// the key name differ.
 pub struct Provider {
+    /// The name `/brain` uses.
     pub name: &'static str,
+    /// The name the panel button shows.
+    pub label: &'static str,
     pub url: &'static str,
     pub model: &'static str,
     /// The environment variable the provider's own docs use; empty means none.
@@ -80,14 +83,16 @@ pub struct Provider {
 
 pub const PROVIDERS: &[Provider] = &[
     Provider {
-        name: "local",
+        name: "kobold",
+        label: "KoboldCpp",
         url: "http://127.0.0.1:5001/v1/chat/completions",
-        model: "local",
+        model: "koboldcpp",
         key_env: "",
-        note: "KoboldCpp on this machine; llama.cpp answers on :8080",
+        note: "KoboldCpp on this machine, no key; llama.cpp answers on :8080",
     },
     Provider {
         name: "ollama",
+        label: "Ollama",
         url: "http://127.0.0.1:11434/v1/chat/completions",
         model: "llama3.2",
         key_env: "",
@@ -95,6 +100,7 @@ pub const PROVIDERS: &[Provider] = &[
     },
     Provider {
         name: "groq",
+        label: "Groq",
         url: "https://api.groq.com/openai/v1/chat/completions",
         model: "openai/gpt-oss-120b",
         key_env: "GROQ_API_KEY",
@@ -102,6 +108,7 @@ pub const PROVIDERS: &[Provider] = &[
     },
     Provider {
         name: "gemini",
+        label: "Gemini",
         url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
         model: "gemini-3.5-flash-lite",
         key_env: "GEMINI_API_KEY",
@@ -109,6 +116,7 @@ pub const PROVIDERS: &[Provider] = &[
     },
     Provider {
         name: "openrouter",
+        label: "OpenRouter",
         url: "https://openrouter.ai/api/v1/chat/completions",
         model: "google/gemma-4-31b-it:free",
         key_env: "OPENROUTER_API_KEY",
@@ -116,6 +124,7 @@ pub const PROVIDERS: &[Provider] = &[
     },
     Provider {
         name: "mistral",
+        label: "Mistral",
         url: "https://api.mistral.ai/v1/chat/completions",
         model: "mistral-small-latest",
         key_env: "MISTRAL_API_KEY",
@@ -124,9 +133,51 @@ pub const PROVIDERS: &[Provider] = &[
 ];
 
 pub fn provider(name: &str) -> Option<&'static Provider> {
+    // "local" is the old name for the KoboldCpp entry and still works.
+    let name = if name.eq_ignore_ascii_case("local") {
+        "kobold"
+    } else {
+        name
+    };
     PROVIDERS
         .iter()
         .find(|provider| provider.name.eq_ignore_ascii_case(name))
+}
+
+/// Host and port of an http address, e.g. "127.0.0.1:5001".
+fn authority(url: &str) -> &str {
+    let rest = url.split("://").nth(1).unwrap_or(url);
+    rest.split('/').next().unwrap_or(rest)
+}
+
+/// True when something accepts a TCP connection at that brain address.
+fn port_open(url: &str, wait: Duration) -> bool {
+    let address = authority(url);
+    let address = if address.contains(':') {
+        address.to_string()
+    } else {
+        format!("{address}:80")
+    };
+    address
+        .parse::<std::net::SocketAddr>()
+        .ok()
+        .and_then(|addr| TcpStream::connect_timeout(&addr, wait).ok())
+        .is_some()
+}
+
+/// Which local brains answer right now, in the order to try them: Ollama
+/// first (it is the default), then KoboldCpp. Used to pick a local brain
+/// without typing a URL, and to tell the user what is running.
+pub fn detect_local() -> Vec<&'static str> {
+    let mut found = Vec::new();
+    for name in ["ollama", "kobold"] {
+        if let Some(provider) = provider(name) {
+            if port_open(provider.url, Duration::from_millis(250)) {
+                found.push(provider.name);
+            }
+        }
+    }
+    found
 }
 
 /// One tool call requested by the model.
@@ -648,6 +699,95 @@ mod tests {
         let done = feed_lines(b"data: {\"a\":1}\n\ndata: [DONE]\n", &mut line, &mut on_event);
         assert!(done);
         assert_eq!(seen, vec!["{\"a\":1}".to_string()]);
+    }
+
+    #[test]
+    fn local_alias_points_at_kobold() {
+        let kobold = provider("kobold").unwrap();
+        assert_eq!(kobold.label, "KoboldCpp");
+        assert_eq!(authority(kobold.url), "127.0.0.1:5001");
+        let local = provider("local").unwrap();
+        assert_eq!(local.name, "kobold");
+        assert!(provider("ollama").is_some());
+    }
+
+    #[test]
+    fn finds_a_local_port_only_while_it_listens() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
+        assert!(port_open(&url, Duration::from_millis(250)));
+        drop(listener);
+        assert!(!port_open(&url, Duration::from_millis(250)));
+    }
+
+    /// A one-request HTTP server on a free port, for the ping tests: it reads
+    /// the whole request and writes one reply, then closes.
+    fn serve_once(status: &str, body: &str) -> String {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let response = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut data = Vec::new();
+                let mut buf = [0u8; 2048];
+                loop {
+                    let n = match std::io::Read::read(&mut stream, &mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => n,
+                    };
+                    data.extend_from_slice(&buf[..n]);
+                    if let Some(end) = find(&data, b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&data[..end]).to_ascii_lowercase();
+                        let need = head
+                            .lines()
+                            .find_map(|line| line.strip_prefix("content-length:"))
+                            .and_then(|value| value.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        if data.len() >= end + 4 + need {
+                            break;
+                        }
+                    }
+                }
+                let _ = std::io::Write::write_all(&mut stream, response.as_bytes());
+                let _ = std::io::Write::flush(&mut stream);
+            }
+        });
+        format!("http://{addr}/v1/chat/completions")
+    }
+
+    #[test]
+    fn ping_answers_on_a_working_brain() {
+        let url = serve_once(
+            "200 OK",
+            r#"{"choices":[{"message":{"role":"assistant","content":"OK"}}]}"#,
+        );
+        let answer = ping(&url, "test-model", None).unwrap();
+        assert_eq!(answer, "The brain answered: OK");
+    }
+
+    #[test]
+    fn ping_reports_a_bad_key_in_plain_words() {
+        let url = serve_once(
+            "401 Unauthorized",
+            r#"{"error":{"message":"You didn't provide an API Key"}}"#,
+        );
+        let error = ping(&url, "test-model", None).unwrap_err();
+        assert!(error.starts_with("Key missing or wrong"), "got: {error}");
+    }
+
+    #[test]
+    fn ping_says_when_no_brain_is_listening() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let url = format!("http://{addr}/v1/chat/completions");
+        let error = ping(&url, "test-model", None).unwrap_err();
+        assert!(error.contains("Can't reach"), "got: {error}");
     }
 }
 

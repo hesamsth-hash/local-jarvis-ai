@@ -27,18 +27,21 @@
 mod audio;
 mod brain;
 mod files;
+mod hotkey;
 mod web;
 mod input;
 mod memory;
 mod orb;
 mod reminders;
 mod screen;
+mod selftest;
 mod setup;
 mod stt;
 mod store;
 mod sys;
 mod tools;
 mod shell;
+mod tray;
 mod tts;
 
 use std::collections::VecDeque;
@@ -210,6 +213,20 @@ struct Jarvis {
     setup_result: Option<Result<String, String>>,
     /// True while the VOICE check panel is open.
     voice_check_open: bool,
+    /// Local brains found on this machine: scan channel, last result, and
+    /// whether the start-up scan already picked one by itself.
+    local_rx: Receiver<Vec<&'static str>>,
+    local_tx: Sender<Vec<&'static str>>,
+    local_found: Option<Vec<&'static str>>,
+    auto_picked: bool,
+    /// Self-test: worker channel, last report, and whether it is running.
+    self_test_rx: Receiver<String>,
+    self_test_tx: Sender<String>,
+    self_test: Option<String>,
+    self_testing: bool,
+    /// The window rect seen last frame, and when it last changed.
+    window_rect: Option<store::WindowRect>,
+    window_dirty_since: Option<Instant>,
     mic: Option<audio::Mic>,
     mic_error: Option<String>,
     mic_reported: bool,
@@ -242,8 +259,9 @@ struct Jarvis {
 }
 
 impl Jarvis {
-    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, settings: store::Settings) -> Self {
         install_style(&cc.egui_ctx);
+        tray::spawn();
 
         let (stats_tx, stats_rx) = channel();
         sys::spawn(stats_tx);
@@ -253,6 +271,8 @@ impl Jarvis {
         let (stream_tx, stream_rx) = channel();
         let (brain_test_tx, brain_test_rx) = channel();
         let (setup_tx, setup_rx) = channel();
+        let (local_tx, local_rx) = channel();
+        let (self_test_tx, self_test_rx) = channel();
 
         // A missing or busy microphone is not fatal: typing still works, and
         // the reason is shown rather than swallowed.
@@ -262,7 +282,6 @@ impl Jarvis {
         };
 
         // What the console remembered: its own settings, and the conversation.
-        let settings = store::Settings::load();
         let speech_on = settings.speech_on;
         if let Some(speed) = settings.speed {
             tts::set_speed(speed);
@@ -271,17 +290,7 @@ impl Jarvis {
             tts::set_voice(Some(std::path::PathBuf::from(voice)));
         }
         let voices = tts::voices();
-        let mut brain = brain::LlmConfig::from_env();
-        if let Some(url) = &settings.llm_url {
-            brain.url = url.clone();
-        }
-        if let Some(model) = &settings.llm_model {
-            brain.model = model.clone();
-        }
-        // The key saved for this exact brain wins over the environment one.
-        if let Some(key) = settings.key_for(&brain.url) {
-            brain.key = Some(key);
-        }
+        let brain = loaded_brain(&settings);
 
         // The side-panel fields start on what the brain is using now.
         let brain_url_input = brain.url.clone();
@@ -294,6 +303,42 @@ impl Jarvis {
                 from_user: false,
                 text: "Console is native now. Type, or hold Ctrl+Space and speak.".to_string(),
                 error: false,
+            });
+        }
+
+        // Look for local brains and run the self-test in the background, so
+        // the window opens at once and the results arrive in the panel.
+        {
+            let tx = local_tx.clone();
+            let ctx = cc.egui_ctx.clone();
+            std::thread::spawn(move || {
+                let found = brain::detect_local();
+                let _ = tx.send(found);
+                ctx.request_repaint();
+            });
+        }
+        {
+            let url = brain.url.clone();
+            let model = brain.model.clone();
+            let key = brain.key.clone();
+            let mic = match (&mic, &mic_error) {
+                (Some(_), _) => Ok(()),
+                (None, Some(error)) => Err(error.clone()),
+                (None, None) => Err("No microphone was found on this PC.".to_string()),
+            };
+            let tx = self_test_tx.clone();
+            let ctx = cc.egui_ctx.clone();
+            std::thread::spawn(move || {
+                let report = selftest::run(
+                    selftest::BrainCheck {
+                        url: &url,
+                        model: &model,
+                        key: key.as_deref(),
+                    },
+                    mic,
+                );
+                let _ = tx.send(report);
+                ctx.request_repaint();
             });
         }
 
@@ -325,6 +370,16 @@ impl Jarvis {
             setup_running: false,
             setup_result: None,
             voice_check_open: false,
+            local_rx,
+            local_tx,
+            local_found: None,
+            auto_picked: false,
+            self_test_rx,
+            self_test_tx,
+            self_test: None,
+            self_testing: false,
+            window_rect: None,
+            window_dirty_since: None,
             settings,
             mic,
             mic_error,
@@ -1065,6 +1120,13 @@ impl Jarvis {
                 Err(error) => self.push(false, error, true),
             }
         }
+        while let Ok(found) = self.local_rx.try_recv() {
+            self.on_local_found(found);
+        }
+        while let Ok(report) = self.self_test_rx.try_recv() {
+            self.self_testing = false;
+            self.self_test = Some(report);
+        }
         while let Some(result) = self.stt.poll() {
             match self.stt_jobs.pop_front().unwrap_or(SttJob::Talk) {
                 SttJob::Talk => self.on_heard(ctx, result),
@@ -1131,8 +1193,10 @@ impl Jarvis {
     }
 
     /// Push-to-talk: hold Ctrl+Space. Ctrl keeps the space out of the input box.
+    /// The same hold works while another window has the keyboard.
     fn voice_keys(&mut self, ctx: &egui::Context) {
-        let holding = ctx.input(|i| i.modifiers.ctrl && i.key_down(egui::Key::Space));
+        let holding = ctx.input(|i| i.modifiers.ctrl && i.key_down(egui::Key::Space))
+            || hotkey::talk_key_down();
 
         if holding && !self.listening && !self.busy && !self.transcribing {
             // Barge-in: the talk key silences the answer that is being spoken.
@@ -1289,8 +1353,11 @@ impl Jarvis {
 
     fn readout(&mut self, ctx: &egui::Context) {
         let level = self.mic_level();
+        let mic_reason = self.mic_error.as_deref().map(audio::describe_error);
         let mic_text = if self.mic.is_some() {
             format!("{:.0}%", level * 100.0)
+        } else if let Some((short, _)) = &mic_reason {
+            format!("unavailable · {short}")
         } else {
             "unavailable".to_string()
         };
@@ -1317,13 +1384,10 @@ impl Jarvis {
         let mic_ok = self.mic.is_some();
         let mic_check_text = if mic_ok {
             "Microphone ready".to_string()
+        } else if let Some((short, hint)) = &mic_reason {
+            format!("Mic: {short}. {hint}")
         } else {
-            format!(
-                "Mic: {}",
-                self.mic_error
-                    .clone()
-                    .unwrap_or_else(|| "not available".to_string())
-            )
+            "Mic: not available.".to_string()
         };
         let brain_ok = self.brain.key.is_some()
             || self.brain.url.contains("127.0.0.1")
@@ -1333,7 +1397,11 @@ impl Jarvis {
 
         let mut save_brain = false;
         let mut test_brain = false;
+        let mut remove_key = false;
         let mut run_setup = false;
+        let mut retry_mic = false;
+        let mut find_local = false;
+        let mut run_self_test = false;
         let mut pick: Option<&'static str> = None;
         let mut pick_voice: Option<std::path::PathBuf> = None;
         let mut pick_speed: Option<f32> = None;
@@ -1387,7 +1455,7 @@ impl Jarvis {
                     for provider in brain::PROVIDERS {
                         let here = self.brain.url == provider.url;
                         let button = egui::Button::new(
-                            RichText::new(provider.name)
+                            RichText::new(provider.label)
                                 .size(10.0)
                                 .monospace()
                                 .color(if here { CYAN } else { TEXT }),
@@ -1398,6 +1466,28 @@ impl Jarvis {
                         if ui.add(button).clicked() {
                             pick = Some(provider.name);
                         }
+                    }
+                });
+                // Local brains that already answer on this machine: a click on
+                // their button above picks one, or the start-up scan does it.
+                ui.horizontal_wrapped(|ui| {
+                    let (text, color) = match &self.local_found {
+                        None => ("scanning for local brains…".to_string(), DIM),
+                        Some(found) if found.is_empty() => {
+                            ("no local brain on :11434 or :5001".to_string(), DIM)
+                        }
+                        Some(found) => {
+                            let names: Vec<&str> = found
+                                .iter()
+                                .filter_map(|name| brain::provider(name))
+                                .map(|provider| provider.label)
+                                .collect();
+                            (format!("running here: {}", names.join(", ")), CYAN)
+                        }
+                    };
+                    ui.label(RichText::new(text).size(9.0).color(color));
+                    if ui.small_button("Find local brains").clicked() {
+                        find_local = true;
                     }
                 });
                 ui.label(
@@ -1427,7 +1517,7 @@ impl Jarvis {
                 field_label(ui, &key_label);
                 brain_field(ui, &mut self.brain_key_input, "paste the key here", true);
                 ui.add_space(4.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui.button("Save brain").clicked() {
                         save_brain = true;
                     }
@@ -1436,6 +1526,20 @@ impl Jarvis {
                         .clicked()
                     {
                         test_brain = true;
+                    }
+                    // The key lives in Windows Credential Manager; this removes
+                    // the entry for the brain shown above.
+                    if ui
+                        .add_enabled(
+                            self.brain.key.is_some() || !self.brain_key_input.trim().is_empty(),
+                            egui::Button::new("Remove key"),
+                        )
+                        .on_hover_text(
+                            "Delete the saved key for this brain from Windows Credential Manager",
+                        )
+                        .clicked()
+                    {
+                        remove_key = true;
                     }
                 });
                 if self.brain_testing {
@@ -1601,6 +1705,9 @@ impl Jarvis {
                     check_line(ui, piper_ok, &piper_text);
                     check_line(ui, whisper_ok, &whisper_text);
                     check_line(ui, mic_ok, &mic_check_text);
+                    if !mic_ok && ui.small_button("Retry mic").clicked() {
+                        retry_mic = true;
+                    }
                     if need_setup {
                         if self.setup_running {
                             ui.label(
@@ -1620,6 +1727,25 @@ impl Jarvis {
                             Err(error) => {
                                 ui.label(RichText::new(error).size(9.5).color(AMBER));
                             }
+                        }
+                    }
+                    ui.add_space(2.0);
+                    if ui
+                        .add_enabled(!self.self_testing, egui::Button::new("Run self-test"))
+                        .on_hover_text(
+                            "Checks brain, voice, mic and hearing, and saves the report to self-test.txt",
+                        )
+                        .clicked()
+                    {
+                        run_self_test = true;
+                    }
+                    if self.self_testing {
+                        ui.label(RichText::new("Running self-test…").size(9.5).color(DIM));
+                    }
+                    if let Some(report) = &self.self_test {
+                        for line in report.lines() {
+                            let color = if line.contains("MISSING") { AMBER } else { DIM };
+                            ui.label(RichText::new(line).size(8.5).color(color).monospace());
                         }
                     }
                 }
@@ -1673,6 +1799,18 @@ impl Jarvis {
         if run_setup {
             self.run_setup(ctx);
         }
+        if find_local {
+            self.find_local(ctx);
+        }
+        if retry_mic {
+            self.retry_mic();
+        }
+        if remove_key {
+            self.remove_key();
+        }
+        if run_self_test {
+            self.run_self_test(ctx);
+        }
         if save_brain {
             self.apply_brain();
             let key = if self.brain.key.is_some() {
@@ -1685,6 +1823,187 @@ impl Jarvis {
                 format!("Brain saved: {}. {key}", self.brain.display()),
                 false,
             );
+        }
+    }
+
+    /// Try the microphone again after it failed to open, without a restart.
+    fn retry_mic(&mut self) {
+        match audio::Mic::open() {
+            Ok(mic) => {
+                self.mic = Some(mic);
+                self.mic_error = None;
+                self.mic_reported = false;
+                self.push(false, "Microphone is ready now.".to_string(), false);
+            }
+            Err(error) => {
+                self.mic = None;
+                self.mic_error = Some(error.clone());
+                let (short, hint) = audio::describe_error(&error);
+                self.push(
+                    false,
+                    format!("Microphone still unavailable ({short}). {hint}\n{error}"),
+                    true,
+                );
+            }
+        }
+    }
+
+    /// Delete the saved key for the current brain from Windows Credential
+    /// Manager, and clear the field.
+    fn remove_key(&mut self) {
+        let url = self.brain.url.clone();
+        let had = self.settings.key_for(&url).is_some()
+            || !self.brain_key_input.trim().is_empty()
+            || self.brain.key.is_some();
+        self.settings.set_key(&url, None);
+        self.brain.key = None;
+        self.brain_key_input.clear();
+        self.brain_test = None;
+        self.settings.save();
+        if had {
+            self.push(
+                false,
+                format!(
+                    "Key removed for {}. It is deleted from Windows Credential Manager.",
+                    self.brain.display()
+                ),
+                false,
+            );
+        } else {
+            self.push(false, "No key was saved for this brain.".to_string(), false);
+        }
+    }
+
+    /// Scan for local brains again.
+    fn find_local(&mut self, ctx: &egui::Context) {
+        self.local_found = None;
+        let tx = self.local_tx.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let found = brain::detect_local();
+            let _ = tx.send(found);
+            ctx.request_repaint();
+        });
+    }
+
+    /// A local scan finished. On a first run with no saved or environment
+    /// address, the first local brain found is picked, so no URL or key has to
+    /// be typed.
+    fn on_local_found(&mut self, found: Vec<&'static str>) {
+        let first_scan = !self.auto_picked;
+        self.local_found = Some(found.clone());
+        if !first_scan {
+            return;
+        }
+        self.auto_picked = true;
+        if self.settings.llm_url.is_some() || std::env::var("JARVIS_LLM_URL").is_ok() {
+            return;
+        }
+        let Some(provider) = found.first().and_then(|name| brain::provider(name)) else {
+            return;
+        };
+        self.brain.url = provider.url.to_string();
+        self.brain.model = provider.model.to_string();
+        self.brain.key = None;
+        self.brain_url_input = self.brain.url.clone();
+        self.brain_model_input = self.brain.model.clone();
+        self.brain_key_input.clear();
+        self.push(
+            false,
+            format!(
+                "Found a local brain: {}. The panel is set to {} — click Save brain to keep it.",
+                provider.note, provider.label
+            ),
+            false,
+        );
+    }
+
+    /// Run the self-test on a worker thread; the report arrives through
+    /// `self_test_rx` and is also written to self-test.txt.
+    fn run_self_test(&mut self, ctx: &egui::Context) {
+        if self.self_testing {
+            return;
+        }
+        self.self_testing = true;
+        let url = self.brain.url.clone();
+        let model = self.brain.model.clone();
+        let key = self.brain.key.clone();
+        let mic = match (&self.mic, &self.mic_error) {
+            (Some(_), _) => Ok(()),
+            (None, Some(error)) => Err(error.clone()),
+            (None, None) => Err("No microphone was found on this PC.".to_string()),
+        };
+        let tx = self.self_test_tx.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let report = selftest::run(
+                selftest::BrainCheck {
+                    url: &url,
+                    model: &model,
+                    key: key.as_deref(),
+                },
+                mic,
+            );
+            let _ = tx.send(report);
+            ctx.request_repaint();
+        });
+    }
+
+    /// Open or quit from the tray icon.
+    fn tray_commands(&mut self, ctx: &egui::Context) {
+        while let Some(command) = tray::take_command() {
+            match command {
+                tray::Command::Show => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                tray::Command::Quit => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+    }
+
+    /// Remember the window rect while it is moved or resized. The file is
+    /// written once the rect has held still for a moment, so a drag does not
+    /// write it on every frame.
+    fn track_window(&mut self, ctx: &egui::Context) {
+        let rect =
+            ctx.input(
+                |i| match (i.viewport().outer_rect, i.viewport().inner_rect) {
+                    (Some(outer), Some(inner)) => Some(store::WindowRect {
+                        x: outer.min.x,
+                        y: outer.min.y,
+                        w: inner.width(),
+                        h: inner.height(),
+                    }),
+                    _ => None,
+                },
+            );
+        let Some(rect) = rect else { return };
+        self.window_rect = Some(rect);
+        if self.settings.window == Some(rect) {
+            self.window_dirty_since = None;
+            return;
+        }
+        match self.window_dirty_since {
+            Some(since) if since.elapsed() >= Duration::from_millis(600) => {
+                self.settings.window = Some(rect);
+                self.settings.save();
+                self.window_dirty_since = None;
+            }
+            Some(_) => {}
+            None => self.window_dirty_since = Some(Instant::now()),
+        }
+    }
+
+    /// Save the last window rect on exit.
+    fn save_window(&mut self) {
+        if let Some(rect) = self.window_rect {
+            if self.settings.window != Some(rect) {
+                self.settings.window = Some(rect);
+                self.settings.save();
+            }
         }
     }
 
@@ -1765,9 +2084,19 @@ impl Jarvis {
             clean(&self.brain_key_input),
         );
 
+        let old_url = self.brain.url.clone();
         self.brain.url = url.clone().unwrap_or(env.url);
         self.brain.model = model.clone().unwrap_or(env.model);
         self.settings.set_key(&self.brain.url, key.clone());
+        // A key saved for an old custom address is stale once the address
+        // changes. Known providers keep their own keys, so switching between
+        // them never loses one.
+        if old_url != self.brain.url
+            && self.settings.key_for(&old_url).is_some()
+            && !is_known_provider(&old_url)
+        {
+            self.settings.set_key(&old_url, None);
+        }
         self.brain.key = key.or(env.key);
         self.settings.llm_url = url;
         self.settings.llm_model = model;
@@ -1858,6 +2187,7 @@ impl eframe::App for Jarvis {
             install_style(ctx);
         }
         self.poll(ctx);
+        self.tray_commands(ctx);
         self.voice_keys(ctx);
         self.wake_tick(ctx);
 
@@ -1920,8 +2250,15 @@ impl eframe::App for Jarvis {
                 );
             });
 
+        self.track_window(ctx);
+
         // Animate; egui repaints on input anyway.
         ctx.request_repaint_after(Duration::from_millis(16));
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.save_window();
+        tray::shutdown();
     }
 }
 
@@ -2095,6 +2432,60 @@ fn sentence_end(text: &str, all: bool) -> Option<usize> {
     None
 }
 
+/// The brain the app starts on: the environment first, then the saved choice,
+/// and the saved key for that exact address.
+fn loaded_brain(settings: &store::Settings) -> brain::LlmConfig {
+    let mut brain = brain::LlmConfig::from_env();
+    if let Some(url) = &settings.llm_url {
+        brain.url = url.clone();
+    }
+    if let Some(model) = &settings.llm_model {
+        brain.model = model.clone();
+    }
+    if let Some(key) = settings.key_for(&brain.url) {
+        brain.key = Some(key);
+    }
+    brain
+}
+
+/// True when the address is one of the known brain buttons.
+fn is_known_provider(url: &str) -> bool {
+    brain::PROVIDERS.iter().any(|provider| provider.url == url)
+}
+
+/// The size of the whole desktop, so a restored window is kept on screen.
+#[cfg(windows)]
+fn screen_bounds() -> (f32, f32) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetSystemMetrics(index: i32) -> i32;
+    }
+    // SM_CXVIRTUALSCREEN = 78, SM_CYVIRTUALSCREEN = 79.
+    let w = unsafe { GetSystemMetrics(78) };
+    let h = unsafe { GetSystemMetrics(79) };
+    if w > 0 && h > 0 {
+        (w as f32, h as f32)
+    } else {
+        (1920.0, 1080.0)
+    }
+}
+
+#[cfg(not(windows))]
+fn screen_bounds() -> (f32, f32) {
+    (1920.0, 1080.0)
+}
+
+/// Keep a saved window on the visible desktop: a monitor that was removed
+/// must not leave the window where it cannot be seen.
+fn clamp_window(rect: store::WindowRect) -> (f32, f32, f32, f32) {
+    let (width, height) = screen_bounds();
+    let w = rect.w.clamp(900.0, width.max(900.0));
+    let h = rect.h.clamp(620.0, height.max(620.0));
+    let x = rect.x.clamp(0.0, (width - w).max(0.0));
+    let y = rect.y.clamp(0.0, (height - h).max(0.0));
+    (x, y, w, h)
+}
+
 fn main() -> eframe::Result<()> {
     // Asked for the voice readout only: print it and never open the window.
     if std::env::args().skip(1).any(|arg| arg == "--voice-check") {
@@ -2108,18 +2499,41 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
+    // One short check of brain, voice, mic and hearing, saved and printed.
+    if std::env::args().skip(1).any(|arg| arg == "--self-test") {
+        let settings = store::Settings::load();
+        let brain = loaded_brain(&settings);
+        let mic = audio::Mic::open().map(|_| ());
+        let report = selftest::run(
+            selftest::BrainCheck {
+                url: &brain.url,
+                model: &brain.model,
+                key: brain.key.as_deref(),
+            },
+            mic,
+        );
+        println!("{report}");
+        return Ok(());
+    }
+
+    let settings = store::Settings::load();
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("JARVIS — Local Console")
+        .with_inner_size([1280.0, 860.0])
+        .with_min_inner_size([900.0, 620.0]);
+    if let Some(rect) = settings.window {
+        let (x, y, w, h) = clamp_window(rect);
+        viewport = viewport.with_position([x, y]).with_inner_size([w, h]);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("JARVIS — Local Console")
-            .with_inner_size([1280.0, 860.0])
-            .with_min_inner_size([900.0, 620.0]),
+        viewport,
         ..Default::default()
     };
 
     eframe::run_native(
         "JARVIS",
         options,
-        Box::new(|cc| Ok(Box::new(Jarvis::new(cc)))),
+        Box::new(move |cc| Ok(Box::new(Jarvis::new(cc, settings)))),
     )
 }
 

@@ -175,6 +175,31 @@ fn write(name: &str, value: &Value) {
 
 // ---------------- Settings ----------------
 
+/// Where the window sat when the app last closed, in screen pixels: outer
+/// position (so the title bar is included), inner size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WindowRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+/// Read a saved window rect; a size below the app's minimum or a wild position
+/// is ignored, so a bad value can never leave the window off screen.
+fn read_window(value: &Value) -> Option<WindowRect> {
+    let window = value.get("window")?;
+    let number = |key: &str| window.get(key).and_then(Value::as_f64).map(|v| v as f32);
+    let (x, y, w, h) = (number("x")?, number("y")?, number("w")?, number("h")?);
+    if !(900.0..=10000.0).contains(&w) || !(620.0..=10000.0).contains(&h) {
+        return None;
+    }
+    if x.abs() > 20000.0 || y.abs() > 20000.0 {
+        return None;
+    }
+    Some(WindowRect { x, y, w, h })
+}
+
 /// What the console remembers about itself. Empty fields mean "not set here",
 /// which leaves the environment (`JARVIS_LLM_URL`, `JARVIS_LLM_MODEL`) in
 /// charge — the same rule the rest of the app follows.
@@ -190,6 +215,8 @@ pub struct Settings {
     pub speed: Option<f32>,
     /// The Piper voice picked in the panel (the .onnx path).
     pub voice: Option<String>,
+    /// The window size and position from the last run.
+    pub window: Option<WindowRect>,
 }
 
 impl Settings {
@@ -248,6 +275,7 @@ impl Settings {
         }
         settings.speed = value.get("speed").and_then(Value::as_f64).map(|v| v as f32);
         settings.voice = text_field(&value, "voice");
+        settings.window = read_window(&value);
         if moved {
             settings.save();
         }
@@ -277,6 +305,12 @@ impl Settings {
                 "llm_keys": plain,
                 "speed": self.speed,
                 "voice": self.voice,
+                "window": self.window.map(|rect| json!({
+                    "x": rect.x,
+                    "y": rect.y,
+                    "w": rect.w,
+                    "h": rect.h,
+                })),
             }),
         );
     }
@@ -358,4 +392,23 @@ pub fn save_history(turns: &[Turn]) {
         })
         .collect();
     write("history.json", &json!({ "version": 1, "turns": list }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{read_window, WindowRect};
+    use serde_json::json;
+
+    #[test]
+    fn reads_a_sane_window_rect_and_rejects_a_bad_one() {
+        let ok = json!({"window": {"x": 100.0, "y": 80.0, "w": 1280.0, "h": 860.0}});
+        assert_eq!(
+            read_window(&ok),
+            Some(WindowRect { x: 100.0, y: 80.0, w: 1280.0, h: 860.0 })
+        );
+        // Smaller than the app allows: not restored.
+        let tiny = json!({"window": {"x": 0.0, "y": 0.0, "w": 10.0, "h": 10.0}});
+        assert_eq!(read_window(&tiny), None);
+        assert_eq!(read_window(&json!({})), None);
+    }
 }
