@@ -681,6 +681,8 @@ mod tests {
         assert!(explain("curl: (6) Could not resolve host: api.groq.com").starts_with("No internet"));
         assert!(explain("HTTP/1.1 404 Not Found: model_not_found").starts_with("That model was not found"));
         assert!(explain("HTTP/1.1 429 Too Many Requests").starts_with("The provider's limit"));
+        assert!(explain(r#"{"success":false,"error":"Access denied by security policy."}"#)
+            .starts_with("Your network or antivirus blocked the request"));
     }
 
     #[test]
@@ -818,6 +820,8 @@ pub fn explain(raw: &str) -> String {
         "That model was not found. Check the MODEL name in the BRAIN panel.".to_string()
     } else if has(&["403", "forbidden", "permission"]) {
         "The provider refused access. Check the key, and that this model is free for your account.".to_string()
+    } else if has(&["security policy", "access denied", "blocked by policy", "blocked by your"]) {
+        "Your network or antivirus blocked the request. Allow JARVIS in it, or use a local brain (Ollama or KoboldCpp).".to_string()
     } else if has(&[
         "timed out",
         "timeout",

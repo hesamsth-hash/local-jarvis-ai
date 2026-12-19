@@ -1547,10 +1547,10 @@ impl Jarvis {
                 } else if let Some(result) = &self.brain_test {
                     match result {
                         Ok(text) => {
-                            ui.label(RichText::new(text).size(9.5).color(CYAN));
+                            ui.label(RichText::new(wrap_lines(text, 40)).size(9.5).color(CYAN));
                         }
                         Err(error) => {
-                            ui.label(RichText::new(error).size(9.5).color(AMBER));
+                            ui.label(RichText::new(wrap_lines(error, 40)).size(9.5).color(AMBER));
                         }
                     }
                 }
@@ -1722,10 +1722,10 @@ impl Jarvis {
                     if let Some(result) = &self.setup_result {
                         match result {
                             Ok(text) => {
-                                ui.label(RichText::new(text).size(9.5).color(CYAN));
+                                ui.label(RichText::new(wrap_lines(text, 40)).size(9.5).color(CYAN));
                             }
                             Err(error) => {
-                                ui.label(RichText::new(error).size(9.5).color(AMBER));
+                                ui.label(RichText::new(wrap_lines(error, 40)).size(9.5).color(AMBER));
                             }
                         }
                     }
@@ -1745,7 +1745,12 @@ impl Jarvis {
                     if let Some(report) = &self.self_test {
                         for line in report.lines() {
                             let color = if line.contains("MISSING") { AMBER } else { DIM };
-                            ui.label(RichText::new(line).size(8.5).color(color).monospace());
+                            ui.label(
+                                RichText::new(wrap_lines(line, 40))
+                                    .size(8.5)
+                                    .color(color)
+                                    .monospace(),
+                            );
                         }
                     }
                 }
@@ -2372,7 +2377,8 @@ fn checklist_line(ui: &mut egui::Ui, done: bool, text: &str) {
     });
 }
 
-/// One line of the voice and mic check.
+/// One line of the voice and mic check. The text is wrapped to the narrow
+/// panel by hand, so a long reason or hint never runs off the edge.
 fn check_line(ui: &mut egui::Ui, ok: bool, text: &str) {
     ui.horizontal(|ui| {
         ui.label(
@@ -2382,11 +2388,53 @@ fn check_line(ui: &mut egui::Ui, ok: bool, text: &str) {
                 .color(if ok { CYAN } else { AMBER }),
         );
         ui.label(
-            RichText::new(text)
+            RichText::new(wrap_lines(text, 34))
                 .size(9.5)
                 .color(if ok { DIM } else { TEXT }),
         );
     });
+}
+
+/// Break text into lines of at most `width` characters at word gaps, so a long
+/// message fits the narrow side panel without running off its edge. Existing
+/// line breaks are kept, and a word longer than `width` is cut.
+fn wrap_lines(text: &str, width: usize) -> String {
+    let width = width.max(8);
+    let mut out: Vec<String> = Vec::new();
+    for raw in text.lines() {
+        let mut line = String::new();
+        let mut len = 0usize;
+        for word in raw.split_whitespace() {
+            let wlen = word.chars().count();
+            if wlen > width {
+                if len > 0 {
+                    out.push(std::mem::take(&mut line));
+                    len = 0;
+                }
+                for ch in word.chars() {
+                    line.push(ch);
+                    len += 1;
+                    if len == width {
+                        out.push(std::mem::take(&mut line));
+                        len = 0;
+                    }
+                }
+                continue;
+            }
+            if len > 0 && len + 1 + wlen > width {
+                out.push(std::mem::take(&mut line));
+                len = 0;
+            }
+            if len > 0 {
+                line.push(' ');
+                len += 1;
+            }
+            line.push_str(word);
+            len += wlen;
+        }
+        out.push(line);
+    }
+    out.join("\n")
 }
 
 /// Label and value, then a thin cyan bar for the proportion.
@@ -2540,7 +2588,8 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        history_messages, trim_chars, wake_command, HISTORY_CHARS, RECALL_LINES, TURN_CHARS,
+        history_messages, trim_chars, wake_command, wrap_lines, HISTORY_CHARS, RECALL_LINES,
+        TURN_CHARS,
     };
     use crate::store::Turn;
 
@@ -2594,6 +2643,16 @@ mod tests {
             .map(|m| m["content"].as_str().unwrap_or_default().chars().count())
             .sum();
         assert!(kept <= HISTORY_CHARS);
+    }
+
+    #[test]
+    fn wraps_a_long_panel_line_at_word_gaps() {
+        let text = wrap_lines("no device. Plug in a microphone, then click Retry mic.", 20);
+        assert_eq!(text, "no device. Plug in a\nmicrophone, then\nclick Retry mic.");
+        // Existing line breaks stay, and a giant word is cut to the width.
+        let text = wrap_lines("short\nabcdefghijkl", 8);
+        assert_eq!(text, "short\nabcdefgh\nijkl");
+        assert!(text.lines().all(|line| line.chars().count() <= 8));
     }
 
     #[test]
