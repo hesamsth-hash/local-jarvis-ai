@@ -71,12 +71,13 @@ pub fn run(brain: BrainCheck<'_>, mic: Result<(), String>) -> String {
     ];
 
     let ready = rows.iter().filter(|row| row.1).count();
+    let total = rows.len();
     let mut out = String::from("JARVIS self-test\n");
     for (name, ok, text) in rows {
         let status = if ok { "OK" } else { "MISSING" };
         out.push_str(&format!("{name:<7} {status:<7} {text}\n"));
     }
-    out.push_str(&format!("\n{ready} of {} checks are ready.\n", rows.len()));
+    out.push_str(&format!("\n{ready} of {total} checks are ready.\n"));
 
     let _ = std::fs::write(report_path(), &out);
     out

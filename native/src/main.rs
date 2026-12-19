@@ -215,8 +215,8 @@ struct Jarvis {
     voice_check_open: bool,
     /// Local brains found on this machine: scan channel, last result, and
     /// whether the start-up scan already picked one by itself.
-    local_rx: Receiver<Vec<&'static str>>,
-    local_tx: Sender<Vec<&'static str>>,
+    local_scan_rx: Receiver<Vec<&'static str>>,
+    local_scan_tx: Sender<Vec<&'static str>>,
     local_found: Option<Vec<&'static str>>,
     auto_picked: bool,
     /// Self-test: worker channel, last report, and whether it is running.
@@ -271,7 +271,7 @@ impl Jarvis {
         let (stream_tx, stream_rx) = channel();
         let (brain_test_tx, brain_test_rx) = channel();
         let (setup_tx, setup_rx) = channel();
-        let (local_tx, local_rx) = channel();
+        let (local_scan_tx, local_scan_rx) = channel();
         let (self_test_tx, self_test_rx) = channel();
 
         // A missing or busy microphone is not fatal: typing still works, and
@@ -309,7 +309,7 @@ impl Jarvis {
         // Look for local brains and run the self-test in the background, so
         // the window opens at once and the results arrive in the panel.
         {
-            let tx = local_tx.clone();
+            let tx = local_scan_tx.clone();
             let ctx = cc.egui_ctx.clone();
             std::thread::spawn(move || {
                 let found = brain::detect_local();
@@ -370,8 +370,8 @@ impl Jarvis {
             setup_running: false,
             setup_result: None,
             voice_check_open: false,
-            local_rx,
-            local_tx,
+            local_scan_rx,
+            local_scan_tx,
             local_found: None,
             auto_picked: false,
             self_test_rx,
@@ -1120,7 +1120,7 @@ impl Jarvis {
                 Err(error) => self.push(false, error, true),
             }
         }
-        while let Ok(found) = self.local_rx.try_recv() {
+        while let Ok(found) = self.local_scan_rx.try_recv() {
             self.on_local_found(found);
         }
         while let Ok(report) = self.self_test_rx.try_recv() {
@@ -1877,7 +1877,7 @@ impl Jarvis {
     /// Scan for local brains again.
     fn find_local(&mut self, ctx: &egui::Context) {
         self.local_found = None;
-        let tx = self.local_tx.clone();
+        let tx = self.local_scan_tx.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let found = brain::detect_local();
