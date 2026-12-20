@@ -2247,7 +2247,7 @@ impl Jarvis {
         );
 
         let old_url = self.brain.url.clone();
-        self.brain.url = url.clone().unwrap_or(env.url);
+        self.brain.url = url.clone().unwrap_or_else(|| env.url.clone());
         self.brain.model = model.clone().unwrap_or(env.model);
         self.settings.set_key(&self.brain.url, key.clone());
         // A key saved for an old custom address is stale once the address

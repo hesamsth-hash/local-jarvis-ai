@@ -51,9 +51,6 @@ pub fn check() -> Result<Option<String>, String> {
 pub fn download() -> Result<PathBuf, String> {
     let current = std::env::current_exe()
         .map_err(|e| format!("Can't find where JARVIS runs from: {e}"))?;
-    let dir = current
-        .parent()
-        .ok_or_else(|| "Can't find the JARVIS folder.".to_string())?;
     let target = sibling(&current, ".new");
     let _ = std::fs::remove_file(&target);
     let status = Command::new("curl.exe")
