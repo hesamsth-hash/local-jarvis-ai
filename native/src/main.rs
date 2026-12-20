@@ -43,6 +43,7 @@ mod tools;
 mod shell;
 mod tray;
 mod tts;
+mod update;
 
 use std::collections::VecDeque;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -224,6 +225,19 @@ struct Jarvis {
     self_test_tx: Sender<String>,
     self_test: Option<String>,
     self_testing: bool,
+    /// Self-update: results from the worker threads, and what the panel shows.
+    update_rx: Receiver<Result<Option<String>, String>>,
+    update_tx: Sender<Result<Option<String>, String>>,
+    update_dl_rx: Receiver<Result<std::path::PathBuf, String>>,
+    update_dl_tx: Sender<Result<std::path::PathBuf, String>>,
+    update_checking: bool,
+    update_available: Option<String>,
+    update_checked: bool,
+    update_downloading: bool,
+    update_error: Option<String>,
+    update_ready: Option<std::path::PathBuf>,
+    /// The reactor logo, drawn in the top bar.
+    logo: egui::TextureHandle,
     /// The window rect seen last frame, and when it last changed.
     window_rect: Option<store::WindowRect>,
     window_dirty_since: Option<Instant>,
@@ -273,6 +287,8 @@ impl Jarvis {
         let (setup_tx, setup_rx) = channel();
         let (local_scan_tx, local_scan_rx) = channel();
         let (self_test_tx, self_test_rx) = channel();
+        let (update_tx, update_rx) = channel();
+        let (update_dl_tx, update_dl_rx) = channel();
 
         // A missing or busy microphone is not fatal: typing still works, and
         // the reason is shown rather than swallowed.
@@ -342,6 +358,26 @@ impl Jarvis {
             });
         }
 
+        // Look for a newer build on main in the background. A dev build skips it.
+        update::clean_old();
+        {
+            let tx = update_tx.clone();
+            let ctx = cc.egui_ctx.clone();
+            std::thread::spawn(move || {
+                let result = update::check();
+                let _ = tx.send(result);
+                ctx.request_repaint();
+            });
+        }
+        let logo = cc.egui_ctx.load_texture(
+            "jarvis-logo",
+            egui::ColorImage::from_rgba_unmultiplied(
+                [64, 64],
+                include_bytes!("../icons/jarvis-64.rgba"),
+            ),
+            egui::TextureOptions::LINEAR,
+        );
+
         Self {
             input: String::new(),
             turns,
@@ -378,6 +414,17 @@ impl Jarvis {
             self_test_tx,
             self_test: None,
             self_testing: false,
+            update_rx,
+            update_tx,
+            update_dl_rx,
+            update_dl_tx,
+            update_checking: false,
+            update_available: None,
+            update_checked: false,
+            update_downloading: false,
+            update_error: None,
+            update_ready: None,
+            logo,
             window_rect: None,
             window_dirty_since: None,
             settings,
@@ -1127,6 +1174,36 @@ impl Jarvis {
             self.self_testing = false;
             self.self_test = Some(report);
         }
+        while let Ok(result) = self.update_rx.try_recv() {
+            self.update_checking = false;
+            match result {
+                Ok(Some(sha)) => {
+                    self.update_available = Some(sha);
+                    self.update_error = None;
+                }
+                Ok(None) => {
+                    self.update_available = None;
+                    self.update_checked = true;
+                }
+                Err(error) => self.update_error = Some(error),
+            }
+        }
+        while let Ok(result) = self.update_dl_rx.try_recv() {
+            self.update_downloading = false;
+            match result {
+                Ok(path) => self.update_ready = Some(path),
+                Err(error) => self.update_error = Some(error),
+            }
+        }
+        if let Some(path) = self.update_ready.take() {
+            match update::install(&path) {
+                Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                Err(error) => {
+                    self.update_downloading = false;
+                    self.update_error = Some(error);
+                }
+            }
+        }
         while let Some(result) = self.stt.poll() {
             match self.stt_jobs.pop_front().unwrap_or(SttJob::Talk) {
                 SttJob::Talk => self.on_heard(ctx, result),
@@ -1319,6 +1396,8 @@ impl Jarvis {
             .frame(panel_frame(10.0))
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
+                    ui.add(egui::Image::new((self.logo.id(), egui::vec2(24.0, 24.0))));
+                    ui.add_space(6.0);
                     ui.label(RichText::new("J A R V I S").size(14.0).color(CYAN).monospace());
                     ui.add_space(10.0);
                     ui.label(
@@ -1332,6 +1411,15 @@ impl Jarvis {
                             ui.allocate_exact_size(egui::vec2(9.0, 9.0), Sense::hover());
                         ui.painter().circle_filled(dot.center(), 3.0, color);
                         ui.label(RichText::new(state).size(9.0).color(color).monospace());
+                        if self.update_available.is_some() {
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new("UPDATE READY")
+                                    .size(9.0)
+                                    .color(AMBER)
+                                    .monospace(),
+                            );
+                        }
                         ui.add_space(10.0);
                         ui.label(
                             RichText::new(self.brain.display())
@@ -1389,9 +1477,7 @@ impl Jarvis {
         } else {
             "Mic: not available.".to_string()
         };
-        let brain_ok = self.brain.key.is_some()
-            || self.brain.url.contains("127.0.0.1")
-            || self.brain.url.contains("localhost");
+        let brain_ok = self.brain.key.is_some() || !brain::needs_key(&self.brain.url);
         let all_ready = brain_ok && piper_ok && mic_ok && whisper_ok;
         let need_setup = !piper_ok || !whisper_ok;
 
@@ -1402,6 +1488,8 @@ impl Jarvis {
         let mut retry_mic = false;
         let mut find_local = false;
         let mut run_self_test = false;
+        let mut check_update = false;
+        let mut start_update = false;
         let mut pick: Option<&'static str> = None;
         let mut pick_voice: Option<std::path::PathBuf> = None;
         let mut pick_speed: Option<f32> = None;
@@ -1756,11 +1844,6 @@ impl Jarvis {
                 }
 
                 ui.add_space(12.0);
-                section_label(ui, "SYSTEM");
-                ui.add_space(4.0);
-                ui.label(RichText::new(&self.stats.os).size(10.5).color(TEXT));
-
-                ui.add_space(12.0);
                 section_label(ui, "MEMORY");
                 ui.add_space(4.0);
                 row(ui, "FACTS", &memory::count().to_string());
@@ -1771,6 +1854,37 @@ impl Jarvis {
                         fact.clone()
                     };
                     ui.label(RichText::new(line).size(10.0).color(DIM));
+                }
+
+                ui.add_space(12.0);
+                section_label(ui, "APP");
+                ui.add_space(4.0);
+                row(ui, "BUILD", &update::label());
+                if self.update_downloading {
+                    ui.label(RichText::new("Downloading the update…").size(9.5).color(AMBER));
+                } else if let Some(sha) = &self.update_available {
+                    let short: String = sha.chars().take(7).collect();
+                    ui.label(
+                        RichText::new(format!("New build {short} is ready."))
+                            .size(9.5)
+                            .color(CYAN),
+                    );
+                    if ui.button("Update now").clicked() {
+                        start_update = true;
+                    }
+                } else if self.update_checking {
+                    ui.label(RichText::new("Checking for updates…").size(9.5).color(DIM));
+                } else if let Some(error) = &self.update_error {
+                    ui.label(RichText::new(wrap_lines(error, 34)).size(9.5).color(AMBER));
+                } else if self.update_checked {
+                    ui.label(RichText::new("JARVIS is up to date.").size(9.5).color(DIM));
+                }
+                if !self.update_checking
+                    && !self.update_downloading
+                    && self.update_available.is_none()
+                    && ui.small_button("Check for updates").clicked()
+                {
+                    check_update = true;
                 }
 
                     });
@@ -1815,6 +1929,12 @@ impl Jarvis {
         }
         if run_self_test {
             self.run_self_test(ctx);
+        }
+        if check_update {
+            self.check_update(ctx);
+        }
+        if start_update {
+            self.start_update(ctx);
         }
         if save_brain {
             self.apply_brain();
@@ -1954,6 +2074,39 @@ impl Jarvis {
         });
     }
 
+    /// Ask GitHub for the newest build on main, in the background.
+    fn check_update(&mut self, ctx: &egui::Context) {
+        if self.update_checking || self.update_downloading {
+            return;
+        }
+        self.update_checking = true;
+        self.update_checked = false;
+        self.update_error = None;
+        let tx = self.update_tx.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = update::check();
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+    }
+
+    /// Download the new exe in the background; `poll` swaps it in when it lands.
+    fn start_update(&mut self, ctx: &egui::Context) {
+        if self.update_downloading {
+            return;
+        }
+        self.update_downloading = true;
+        self.update_error = None;
+        let tx = self.update_dl_tx.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = update::download();
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+    }
+
     /// Open or quit from the tray icon.
     fn tray_commands(&mut self, ctx: &egui::Context) {
         while let Some(command) = tray::take_command() {
@@ -2021,7 +2174,9 @@ impl Jarvis {
         };
         let url = clean(&self.brain_url_input).unwrap_or_else(|| self.brain.url.clone());
         let model = clean(&self.brain_model_input).unwrap_or_else(|| self.brain.model.clone());
-        let key = clean(&self.brain_key_input);
+        // An empty key box on the current brain means the key it already uses.
+        let key = clean(&self.brain_key_input)
+            .or_else(|| (url == self.brain.url).then(|| self.brain.key.clone()).flatten());
         self.brain_testing = true;
         self.brain_test = None;
         let tx = self.brain_test_tx.clone();
@@ -2060,11 +2215,13 @@ impl Jarvis {
     fn switch_brain(&mut self, provider: &brain::Provider, model: Option<String>) {
         self.brain.url = provider.url.to_string();
         self.brain.model = model.unwrap_or_else(|| provider.model.to_string());
-        // Each brain keeps its own key, so switching never sends one to another.
-        self.brain.key = self
-            .settings
-            .key_for(&self.brain.url)
-            .or_else(|| brain::LlmConfig::from_env().key);
+        // Each brain keeps its own key, so switching never sends one to another:
+        // the saved key for this address, or the environment key when the
+        // environment points at this same address.
+        self.brain.key = self.settings.key_for(&self.brain.url).or_else(|| {
+            let env = brain::LlmConfig::from_env();
+            (env.url == self.brain.url).then_some(env.key).flatten()
+        });
         self.settings.llm_url = Some(self.brain.url.clone());
         self.settings.llm_model = Some(self.brain.model.clone());
         self.settings.save();
@@ -2102,7 +2259,7 @@ impl Jarvis {
         {
             self.settings.set_key(&old_url, None);
         }
-        self.brain.key = key.or(env.key);
+        self.brain.key = key.or_else(|| (self.brain.url == env.url).then_some(env.key).flatten());
         self.settings.llm_url = url;
         self.settings.llm_model = model;
         self.settings.save();
@@ -2483,12 +2640,15 @@ fn sentence_end(text: &str, all: bool) -> Option<usize> {
 /// The brain the app starts on: the environment first, then the saved choice,
 /// and the saved key for that exact address.
 fn loaded_brain(settings: &store::Settings) -> brain::LlmConfig {
-    let mut brain = brain::LlmConfig::from_env();
-    if let Some(url) = &settings.llm_url {
-        brain.url = url.clone();
-    }
-    if let Some(model) = &settings.llm_model {
-        brain.model = model.clone();
+    let env = brain::LlmConfig::from_env();
+    let mut brain = brain::LlmConfig {
+        url: settings.llm_url.clone().unwrap_or_else(|| env.url.clone()),
+        model: settings.llm_model.clone().unwrap_or_else(|| env.model.clone()),
+        key: None,
+    };
+    // The environment key belongs to the environment address only.
+    if brain.url == env.url {
+        brain.key = env.key;
     }
     if let Some(key) = settings.key_for(&brain.url) {
         brain.key = Some(key);
@@ -2565,8 +2725,14 @@ fn main() -> eframe::Result<()> {
     }
 
     let settings = store::Settings::load();
+    let icon = egui::IconData {
+        rgba: include_bytes!("../icons/jarvis-64.rgba").to_vec(),
+        width: 64,
+        height: 64,
+    };
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("JARVIS — Local Console")
+        .with_icon(std::sync::Arc::new(icon))
         .with_inner_size([1280.0, 860.0])
         .with_min_inner_size([900.0, 620.0]);
     if let Some(rect) = settings.window {

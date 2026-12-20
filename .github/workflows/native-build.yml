@@ -23,8 +23,11 @@ jobs:
       # size asserts on this target, so bindgen has to run — that needs
       # libclang, which the step below locates.
       CARGO_NET_RETRY: "5"
+      # The commit is compiled into the exe so the app can tell when a newer
+      # build is on the "latest" release.
+      JARVIS_BUILD: ${{ github.sha }}
     permissions:
-      contents: read
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -103,3 +106,22 @@ jobs:
           name: JARVIS-Native-Windows
           path: native/target/x86_64-pc-windows-msvc/release/jarvis-native.exe
           if-no-files-found: error
+
+      - name: Write the build version
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        run: echo "${{ github.sha }}" > version.txt
+
+      # One rolling release holds the newest main build. The installed app reads
+      # version.txt from it and downloads jarvis-native.exe when the commit differs.
+      - name: Publish latest release
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Latest native build
+          body: Native Windows build of ${{ github.sha }}.
+          files: |
+            native/target/x86_64-pc-windows-msvc/release/jarvis-native.exe
+            native/version.txt
+          overwrite_files: true

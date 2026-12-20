@@ -134,6 +134,14 @@ mod win {
         fn PostQuitMessage(code: i32);
         fn PostMessageW(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> i32;
         fn LoadIconW(instance: Hwnd, name: *const u16) -> Hwnd;
+        fn LoadImageW(
+            instance: Hwnd,
+            name: *const u16,
+            kind: u32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> Hwnd;
         fn GetCursorPos(point: *mut Point) -> i32;
         fn SetForegroundWindow(hwnd: Hwnd) -> i32;
         fn CreatePopupMenu() -> Hwnd;
@@ -189,6 +197,28 @@ mod win {
         PostMessageW(hwnd, WM_CLOSE, 0, 0);
     }
 
+    /// The JARVIS logo that ships inside this exe. It is written once to
+    /// %USERPROFILE%\.jarvis and loaded from there; the Windows default icon
+    /// is the fallback if that fails.
+    fn tray_icon() -> Hwnd {
+        const ICON: &[u8] = include_bytes!("../icons/jarvis.ico");
+        const IMAGE_ICON: u32 = 1;
+        const LR_LOADFROMFILE: u32 = 0x0010;
+        let folder = crate::store::folder();
+        let path = folder.join("jarvis.ico");
+        let _ = std::fs::create_dir_all(&folder);
+        if std::fs::write(&path, ICON).is_ok() {
+            let file = wide(&path.to_string_lossy());
+            let loaded = unsafe {
+                LoadImageW(ptr::null_mut(), file.as_ptr(), IMAGE_ICON, 32, 32, LR_LOADFROMFILE)
+            };
+            if !loaded.is_null() {
+                return loaded;
+            }
+        }
+        unsafe { LoadIconW(ptr::null_mut(), IDI_APPLICATION) }
+    }
+
     fn add_icon(hwnd: Hwnd) {
         let mut data = NotifyIconDataW {
             cb_size: std::mem::size_of::<NotifyIconDataW>() as u32,
@@ -196,7 +226,7 @@ mod win {
             id: 1,
             flags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
             callback_message: TRAY_MESSAGE,
-            icon: unsafe { LoadIconW(ptr::null_mut(), IDI_APPLICATION) },
+            icon: tray_icon(),
             tip: [0; 128],
             state: 0,
             state_mask: 0,

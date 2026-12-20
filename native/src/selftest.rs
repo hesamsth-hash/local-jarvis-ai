@@ -22,10 +22,9 @@ pub fn report_path() -> PathBuf {
 /// Run every check and return the report. The report is also saved to
 /// self-test.txt (best effort: a failed write does not lose the report).
 pub fn run(brain: BrainCheck<'_>, mic: Result<(), String>) -> String {
-    // Brain: a local address needs no key. For a cloud brain without a key the
-    // answer is already known, so no request is sent.
-    let local = brain.url.contains("127.0.0.1") || brain.url.contains("localhost");
-    let brain_row = if !local && brain.key.is_none() {
+    // Brain: a local address and the no-key providers need no key. For a cloud
+    // brain without a key the answer is known, so no request is sent.
+    let brain_row = if crate::brain::needs_key(brain.url) && brain.key.is_none() {
         (
             false,
             "No key set for this brain. Paste one in the BRAIN panel, then click Save brain."

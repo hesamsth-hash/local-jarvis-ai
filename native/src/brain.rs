@@ -30,12 +30,11 @@ pub struct LlmConfig {
 
 impl LlmConfig {
     pub fn from_env() -> Self {
-        Self {
-            url: std::env::var("JARVIS_LLM_URL")
-                .unwrap_or_else(|_| "http://127.0.0.1:11434/v1/chat/completions".to_string()),
-            model: std::env::var("JARVIS_LLM_MODEL").unwrap_or_else(|_| "llama3.2".to_string()),
-            key: env_key(),
-        }
+        let url = std::env::var("JARVIS_LLM_URL")
+            .unwrap_or_else(|_| "http://127.0.0.1:11434/v1/chat/completions".to_string());
+        let key = env_key_for(&url);
+        let model = std::env::var("JARVIS_LLM_MODEL").unwrap_or_else(|_| "llama3.2".to_string());
+        Self { url, model, key }
     }
 
     /// "host · model" for the status line, without leaking a token if the user
@@ -47,22 +46,24 @@ impl LlmConfig {
     }
 }
 
-/// The key from the environment. `JARVIS_LLM_KEY` wins, then the usual name of
-/// each provider, so a key set for one of them is picked up without copying.
-fn env_key() -> Option<String> {
-    const NAMES: [&str; 5] = [
-        "JARVIS_LLM_KEY",
-        "GROQ_API_KEY",
-        "GEMINI_API_KEY",
-        "OPENROUTER_API_KEY",
-        "MISTRAL_API_KEY",
-    ];
-    NAMES.iter().find_map(|name| {
+/// The key from the environment for this brain address: `JARVIS_LLM_KEY` wins,
+/// then the environment variable of the matching provider (GROQ_API_KEY, ...).
+/// A provider's key is never sent to a different address.
+fn env_key_for(url: &str) -> Option<String> {
+    let read = |name: &str| {
         std::env::var(name)
             .ok()
             .map(|key| key.trim().to_string())
             .filter(|key| !key.is_empty())
-    })
+    };
+    if let Some(key) = read("JARVIS_LLM_KEY") {
+        return Some(key);
+    }
+    let provider = PROVIDERS.iter().find(|provider| provider.url == url)?;
+    if provider.key_env.is_empty() {
+        return None;
+    }
+    read(provider.key_env)
 }
 
 /// A brain the console can switch to with `/brain <name>`. Only free plans are
@@ -99,6 +100,14 @@ pub const PROVIDERS: &[Provider] = &[
         note: "Ollama on this machine, no key",
     },
     Provider {
+        name: "pollinations",
+        label: "Pollinations",
+        url: "https://text.pollinations.ai/v1/chat/completions",
+        model: "openai",
+        key_env: "",
+        note: "free and needs no key; shared queue, slow at busy times",
+    },
+    Provider {
         name: "groq",
         label: "Groq",
         url: "https://api.groq.com/openai/v1/chat/completions",
@@ -122,14 +131,6 @@ pub const PROVIDERS: &[Provider] = &[
         key_env: "OPENROUTER_API_KEY",
         note: "one key for many models, some free",
     },
-    Provider {
-        name: "mistral",
-        label: "Mistral",
-        url: "https://api.mistral.ai/v1/chat/completions",
-        model: "mistral-small-latest",
-        key_env: "MISTRAL_API_KEY",
-        note: "free tier, key from console.mistral.ai",
-    },
 ];
 
 pub fn provider(name: &str) -> Option<&'static Provider> {
@@ -142,6 +143,18 @@ pub fn provider(name: &str) -> Option<&'static Provider> {
     PROVIDERS
         .iter()
         .find(|provider| provider.name.eq_ignore_ascii_case(name))
+}
+
+/// True when the brain at this address needs a key to answer. Local addresses
+/// and the known no-key providers (KoboldCpp, Ollama, Pollinations) do not.
+pub fn needs_key(url: &str) -> bool {
+    if url.contains("127.0.0.1") || url.contains("localhost") {
+        return false;
+    }
+    match PROVIDERS.iter().find(|provider| provider.url == url) {
+        Some(provider) => !provider.key_env.is_empty(),
+        None => true,
+    }
 }
 
 /// Host and port of an http address, e.g. "127.0.0.1:5001".
@@ -711,6 +724,19 @@ mod tests {
         let local = provider("local").unwrap();
         assert_eq!(local.name, "kobold");
         assert!(provider("ollama").is_some());
+    }
+
+    #[test]
+    fn knows_which_brains_need_a_key() {
+        let free = provider("pollinations").unwrap();
+        assert_eq!(free.label, "Pollinations");
+        assert_eq!(free.key_env, "");
+        assert!(!needs_key(free.url));
+        assert!(!needs_key("http://127.0.0.1:11434/v1/chat/completions"));
+        assert!(needs_key(provider("groq").unwrap().url));
+        assert!(needs_key("https://example.com/v1/chat/completions"));
+        // Mistral has no free API tier any more, so it is not listed.
+        assert!(provider("mistral").is_none());
     }
 
     #[test]
