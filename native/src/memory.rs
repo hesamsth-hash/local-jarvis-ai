@@ -134,6 +134,11 @@ pub fn count() -> usize {
     cached().len()
 }
 
+/// Every fact, oldest first, for the facts window.
+pub fn all() -> Vec<String> {
+    cached()
+}
+
 /// The newest facts, for the panel.
 pub fn recent(n: usize) -> Vec<String> {
     let facts = cached();

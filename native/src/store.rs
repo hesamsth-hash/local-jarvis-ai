@@ -206,6 +206,8 @@ fn read_window(value: &Value) -> Option<WindowRect> {
 #[derive(Clone, Default)]
 pub struct Settings {
     pub speech_on: bool,
+    /// Read out a whole long answer instead of its first few sentences.
+    pub speech_full: bool,
     pub llm_url: Option<String>,
     pub llm_model: Option<String>,
     /// One bearer token per brain address, so a key is only ever sent to the
@@ -223,6 +225,7 @@ impl Settings {
     pub fn load() -> Self {
         let mut settings = Settings {
             speech_on: true,
+            speech_full: false,
             ..Settings::default()
         };
         let Some(value) = read("config.json") else {
@@ -230,6 +233,9 @@ impl Settings {
         };
         if let Some(on) = value.get("speech_on").and_then(Value::as_bool) {
             settings.speech_on = on;
+        }
+        if let Some(full) = value.get("speech_full").and_then(Value::as_bool) {
+            settings.speech_full = full;
         }
         settings.llm_url = text_field(&value, "llm_url");
         settings.llm_model = text_field(&value, "llm_model");
@@ -299,6 +305,7 @@ impl Settings {
             &json!({
                 "version": 1,
                 "speech_on": self.speech_on,
+                "speech_full": self.speech_full,
                 "llm_url": self.llm_url,
                 "llm_model": self.llm_model,
                 "llm_key_hosts": hosts,

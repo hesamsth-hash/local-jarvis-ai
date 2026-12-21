@@ -138,6 +138,16 @@ pub fn open(target: &str) -> Result<String, String> {
         return Err("Nothing to open -- try /open https://example.com".to_string());
     }
 
+    // A bare name is a program, not a path: send it through the app lookup, so
+    // "chrome" gets the same fixed-folder search a spoken order does.
+    let bare_name = !target.contains(':')
+        && !target.contains('\\')
+        && !target.contains('/')
+        && !target.contains('.');
+    if bare_name {
+        return launch_app(target);
+    }
+
     #[cfg(windows)]
     let mut command = {
         use std::os::windows::process::CommandExt;
@@ -177,9 +187,13 @@ pub fn launch_app(name: &str) -> Result<String, String> {
         return Err("Usage: /app <name>".to_string());
     }
     let candidates: Vec<&str> = match lowered.as_str() {
-        "chrome" | "browser" | "google chrome" => vec!["chrome", "msedge"],
+        // A named browser is tried on its own: a "couldn't launch chrome"
+        // must not turn into Edge opening instead.
+        "chrome" | "google chrome" => vec!["chrome"],
+        "browser" => vec!["chrome", "msedge", "firefox"],
         "edge" | "microsoft edge" => vec!["msedge"],
         "firefox" => vec!["firefox"],
+        "brave" => vec!["brave"],
         "notepad" => vec!["notepad"],
         "calculator" | "calc" => vec!["calc"],
         "paint" => vec!["mspaint"],
@@ -197,7 +211,9 @@ pub fn launch_app(name: &str) -> Result<String, String> {
             return Ok(message);
         }
     }
-    Err(format!("Couldn't launch \"{name}\" - no program by that name was found."))
+    Err(format!(
+        "Couldn't launch \"{name}\" - it is not on the path and not in its usual folder."
+    ))
 }
 
 /// The program behind a bare name, the way `start` finds it: the App Paths keys
@@ -226,28 +242,71 @@ fn app_path(name: &str) -> Option<std::path::PathBuf> {
 /// Start a program and return at once. Nothing here goes through `start`, so a
 /// name that doesn't exist is an error instead of a Windows dialog box.
 fn start_program(name: &str, args: &[String]) -> Result<String, String> {
-    let mut direct = Command::new(name);
-    direct.args(args);
-    direct
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    if let Ok(child) = direct.spawn() {
+    // The name on PATH first, the way a console would take it.
+    if let Some(child) = spawn_path(name, args) {
         return Ok(format!("Launched {name} (PID {}).", child.id()));
+    }
+    // Browsers install into one of a few fixed folders and are often not on
+    // PATH at all, so those folders are looked in before the registry: one
+    // process start instead of a reg query and a second try.
+    for path in known_folders(name) {
+        if let Some(child) = spawn_path(&path, args) {
+            return Ok(format!("Launched {name} (PID {}).", child.id()));
+        }
     }
     let Some(path) = app_path(name) else {
         return Err(format!("No program called {name} was found."));
     };
-    let mut indirect = Command::new(&path);
-    indirect.args(args);
-    indirect
+    match spawn_path(&path, args) {
+        Some(child) => Ok(format!("Launched {name} (PID {}).", child.id())),
+        None => Err(format!("Couldn't start {} ({})", path.display(), name)),
+    }
+}
+
+/// Start a program and hand back the child, or None when it would not start.
+fn spawn_path(program: impl AsRef<std::ffi::OsStr>, args: &[String]) -> Option<Child> {
+    let mut command = Command::new(program);
+    command
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    match indirect.spawn() {
-        Ok(child) => Ok(format!("Launched {name} (PID {}).", child.id())),
-        Err(error) => Err(format!("Couldn't start {} ({error})", path.display())),
+    command.spawn().ok()
+}
+
+/// The exe files of the programs that install into a fixed folder, for the
+/// names that have one. Program Files holds a 64-bit install, Program Files
+/// (x86) and LOCALAPPDATA a 32-bit or per-user one.
+fn known_folders(name: &str) -> Vec<std::path::PathBuf> {
+    let inside: &[&str] = match name.to_lowercase().as_str() {
+        "chrome" => &["Google\\Chrome\\Application\\chrome.exe"],
+        "msedge" => &["Microsoft\\Edge\\Application\\msedge.exe"],
+        "firefox" => &["Mozilla Firefox\\firefox.exe"],
+        "brave" => &[
+            "BraveSoftware\\Brave-Browser\\Application\\brave.exe",
+            "Programs\\BraveSoftware\\Brave-Browser\\Application\\brave.exe",
+        ],
+        "code" | "vscode" => &[
+            "Microsoft VS Code\\Code.exe",
+            "Programs\\Microsoft VS Code\\Code.exe",
+        ],
+        "spotify" => &["Spotify\\Spotify.exe"],
+        _ => &[],
+    };
+    if inside.is_empty() {
+        return Vec::new();
     }
+    let mut roots: Vec<std::path::PathBuf> = Vec::new();
+    for key in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+        if let Ok(base) = std::env::var(key) {
+            roots.push(std::path::PathBuf::from(base));
+        }
+    }
+    roots
+        .iter()
+        .flat_map(|root| inside.iter().map(move |rel| root.join(rel)))
+        .filter(|path| path.is_file())
+        .collect()
 }
 
 /// The Tauri `execute_command` command: run the program directly, and fall back

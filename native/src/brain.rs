@@ -18,7 +18,9 @@ natively on the user's own machine. You can control the machine through tools \
 (mouse, keyboard, screenshots, running commands, opening things) and you can \
 look at the screen with the look tool. Use a tool when the user asks for an \
 action or about the screen; otherwise answer in one or two short sentences. \
-No markdown headings, no filler.";
+When a tool fails, report its error in one sentence and stop: do not try a \
+different program or a different way unless the user asks for one. No markdown \
+headings, no filler.";
 
 pub struct LlmConfig {
     pub url: String,
@@ -103,7 +105,7 @@ pub const PROVIDERS: &[Provider] = &[
         name: "pollinations",
         label: "Pollinations",
         url: "https://text.pollinations.ai/v1/chat/completions",
-        model: "openai",
+        model: "openai-fast",
         key_env: "",
         note: "free and needs no key; shared queue, slow at busy times",
     },

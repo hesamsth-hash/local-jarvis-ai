@@ -193,6 +193,12 @@ struct Jarvis {
     speech_left: String,
     /// True once this reply made a sound; the whole text is then not said again.
     spoke: bool,
+    /// How many sentences of this reply the voice has said already.
+    spoken_lines: usize,
+    /// Read out a whole long answer instead of its first few sentences.
+    speech_full: bool,
+    /// True while the FACTS window is open.
+    facts_open: bool,
     /// OS input simulation (mouse, keyboard), ported from the Tauri commands.
     input_state: std::sync::Arc<input::InputState>,
     brain: brain::LlmConfig,
@@ -306,6 +312,7 @@ impl Jarvis {
             tts::set_voice(Some(std::path::PathBuf::from(voice)));
         }
         let voices = tts::voices();
+        let settings_speech_full = settings.speech_full;
         let brain = loaded_brain(&settings);
 
         // The side-panel fields start on what the brain is using now.
@@ -392,6 +399,9 @@ impl Jarvis {
             live: String::new(),
             speech_left: String::new(),
             spoke: false,
+            spoken_lines: 0,
+            speech_full: settings_speech_full,
+            facts_open: false,
             input_state: std::sync::Arc::new(input::InputState::new()),
             brain,
             brain_url_input,
@@ -491,6 +501,7 @@ impl Jarvis {
         self.push(true, text.clone(), false);
         self.busy = true;
         self.live.clear();
+        self.spoken_lines = 0;
 
         // Recent conversation history gives the brain multi-turn memory, trimmed
         // to a size budget so a long session or a huge reply cannot overflow it.
@@ -1127,16 +1138,18 @@ impl Jarvis {
                         if self.spoke {
                             self.speak_ready(true);
                         } else {
-                            self.speaker.say(&text);
+                            self.speaker.say(&short_speech(&text, self.speech_full));
                         }
                     }
                     self.speech_left.clear();
                     self.spoke = false;
+                    self.spoken_lines = 0;
                     self.push(false, text, false);
                 }
                 Err(error) => {
                     self.speech_left.clear();
                     self.spoke = false;
+                    self.spoken_lines = 0;
                     self.push(false, error, true);
                 }
             }
@@ -1226,7 +1239,18 @@ impl Jarvis {
             if line.trim().chars().filter(|c| c.is_alphanumeric()).count() < 2 {
                 continue;
             }
+            // A short answer is said in full. A long one is not: the first
+            // three sentences are enough out loud, and code, paths, URLs and
+            // tables are never read.
+            if !self.speech_full && self.spoken_lines >= SPOKEN_SENTENCES {
+                self.speech_left.clear();
+                break;
+            }
+            if !speakable(&line) {
+                continue;
+            }
             self.spoke = true;
+            self.spoken_lines += 1;
             self.speaker.say(&line);
         }
     }
@@ -1726,6 +1750,19 @@ impl Jarvis {
                         self.settings.speech_on = self.speech_on;
                         self.settings.save();
                     }
+                    if ui
+                        .checkbox(
+                            &mut self.speech_full,
+                            RichText::new("Read the whole long reply").size(9.5),
+                        )
+                        .on_hover_text(
+                            "Off: the voice says only the first 3 sentences and skips code, paths and links.",
+                        )
+                        .changed()
+                    {
+                        self.settings.speech_full = self.speech_full;
+                        self.settings.save();
+                    }
                 }
                 // Voices found on disk: pick one here, no command or env var.
                 if self.voices.len() > 1 {
@@ -1793,6 +1830,13 @@ impl Jarvis {
                     check_line(ui, piper_ok, &piper_text);
                     check_line(ui, whisper_ok, &whisper_text);
                     check_line(ui, mic_ok, &mic_check_text);
+                    ui.label(
+                        RichText::new(
+                            "Voice sounds robotic? Pick a warmer voice in PowerShell:\npowershell -ExecutionPolicy Bypass -File native\\setup-voice.ps1 -Voice en_GB-northern_english_male",
+                        )
+                        .size(8.5)
+                        .color(DIM),
+                    );
                     if !mic_ok && ui.small_button("Retry mic").clicked() {
                         retry_mic = true;
                     }
@@ -1847,6 +1891,12 @@ impl Jarvis {
                 section_label(ui, "MEMORY");
                 ui.add_space(4.0);
                 row(ui, "FACTS", &memory::count().to_string());
+                if ui
+                    .small_button(if self.facts_open { "Hide facts" } else { "Show facts" })
+                    .clicked()
+                {
+                    self.facts_open = !self.facts_open;
+                }
                 for fact in memory::recent(2) {
                     let line = if fact.chars().count() > 30 {
                         format!("{}…", fact.chars().take(29).collect::<String>())
@@ -2156,6 +2206,41 @@ impl Jarvis {
     }
 
     /// Save the last window rect on exit.
+    /// The FACTS window: every saved fact, opened and closed with the button
+    /// in the MEMORY section. Its close cross and the button do the same thing.
+    fn facts_window(&mut self, ctx: &egui::Context) {
+        if !self.facts_open {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("FACTS")
+            .open(&mut open)
+            .default_width(380.0)
+            .default_height(300.0)
+            .resizable(true)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                let facts = memory::all();
+                if facts.is_empty() {
+                    ui.label(
+                        RichText::new("No facts yet. Use /remember <fact> or just ask JARVIS to remember.")
+                            .size(10.0)
+                            .color(DIM),
+                    );
+                    return;
+                }
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for fact in facts {
+                        ui.label(RichText::new(format!("· {fact}")).size(10.5).color(TEXT));
+                        ui.add_space(2.0);
+                    }
+                });
+            });
+        if !open {
+            self.facts_open = false;
+        }
+    }
+
     fn save_window(&mut self) {
         if let Some(rect) = self.window_rect {
             if self.settings.window != Some(rect) {
@@ -2359,6 +2444,7 @@ impl eframe::App for Jarvis {
 
         self.top_bar(ctx);
         self.readout(ctx);
+        self.facts_window(ctx);
         let submit = self.composer(ctx);
         if submit {
             self.submit(ctx);
@@ -2610,6 +2696,51 @@ fn meter(ui: &mut egui::Ui, label: &str, value: &str, fraction: f32) {
     ui.add_space(4.0);
 }
 
+/// How many sentences of a long reply the voice says when short speech is on.
+const SPOKEN_SENTENCES: usize = 3;
+
+/// Code, paths and URLs read aloud are noise, so those lines are skipped.
+fn speakable(line: &str) -> bool {
+    let t = line.trim();
+    if t.is_empty() || t.len() > 400 {
+        return false;
+    }
+    !(t.contains("://")
+        || t.contains('\\')
+        || t.contains('{')
+        || t.contains('}')
+        || t.contains('|')
+        || t.contains("```"))
+}
+
+/// What is read out when the reply was not streamed sentence by sentence: the
+/// first few speakable sentences, or all of it when full speech is on.
+fn short_speech(text: &str, full: bool) -> String {
+    if full {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    let mut left = text.to_string();
+    let mut said = 0;
+    while said < SPOKEN_SENTENCES && !left.trim().is_empty() {
+        let Some(cut) = sentence_end(&left, true) else {
+            break;
+        };
+        let line: String = left[..cut].to_string();
+        left = left[cut..].to_string();
+        if line.trim().chars().filter(|c| c.is_alphanumeric()).count() < 2 {
+            continue;
+        }
+        if !speakable(&line) {
+            continue;
+        }
+        out.push_str(line.trim_end());
+        out.push(' ');
+        said += 1;
+    }
+    out.trim().to_string()
+}
+
 /// Where the next sentence ends, as a byte index just past its punctuation.
 /// A sentence needs two real words before it, so a lone "Ok." is not split off.
 /// One long run with no full stop is cut at a word so the voice does not wait.
@@ -2707,6 +2838,20 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
+    // Start a program by name and print the result, for a quick check outside
+    // the window: JARVIS.exe --launch chrome
+    if let Some(at) = std::env::args().position(|arg| arg == "--launch") {
+        let name = std::env::args().nth(at + 1).unwrap_or_default();
+        match shell::launch_app(&name) {
+            Ok(message) => println!("{message}"),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
+
     // One short check of brain, voice, mic and hearing, saved and printed.
     if std::env::args().skip(1).any(|arg| arg == "--self-test") {
         let settings = store::Settings::load();
@@ -2754,8 +2899,8 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        history_messages, trim_chars, wake_command, wrap_lines, HISTORY_CHARS, RECALL_LINES,
-        TURN_CHARS,
+        history_messages, short_speech, speakable, trim_chars, wake_command, wrap_lines,
+        HISTORY_CHARS, RECALL_LINES, TURN_CHARS,
     };
     use crate::store::Turn;
 
@@ -2765,6 +2910,17 @@ mod tests {
             text,
             error: false,
         }
+    }
+
+    #[test]
+    fn short_speech_says_the_first_few_lines_and_skips_code() {
+        let long = "One. Two. Three. Four. Five.";
+        assert_eq!(short_speech(long, false), "One. Two. Three.");
+        assert_eq!(short_speech(long, true), long);
+        assert!(!speakable("open C:\\Users\\me"));
+        assert!(speakable("Chrome is open."));
+        let mixed = "Done. Path is C:\\temp\\out.txt. All good.";
+        assert_eq!(short_speech(mixed, false), "Done. All good.");
     }
 
     #[test]
