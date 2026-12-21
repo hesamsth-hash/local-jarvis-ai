@@ -109,12 +109,6 @@ jobs:
               tail -n 120 clean-test.log
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
-            # A fixed annotation to confirm the if-block runs.
-            echo "::error title=test::IFBLOCK_RAN"
-            # Surface the failing test name and panic as check annotations.
-            grep -nE 'FAILED|panicked|error\[|test result:' clean-test.log | head -20 | while IFS= read -r line; do
-              echo "::error title=test::$line"
-            done
           fi
           exit $status
 
@@ -128,6 +122,22 @@ jobs:
             native/test.log
             native/clean-test.log
           if-no-files-found: ignore
+
+      - name: Report test failure
+        if: failure()
+        shell: bash
+        run: |
+          if [ -f native/clean-test.log ]; then
+            echo "::error title=test::REPORT_STEP_RAN"
+            grep -nE 'FAILED|panicked|error\[|test result:|running' native/clean-test.log | head -30 | while IFS= read -r line; do
+              echo "::error title=test::$line"
+            done
+            tail -n 20 native/clean-test.log | while IFS= read -r line; do
+              [ -n "$line" ] && echo "::notice title=test::$line"
+            done
+          else
+            echo "::error title=test::NO_LOG_FILE"
+          fi
 
       - name: Build native exe
         run: cargo build --release --target x86_64-pc-windows-msvc
