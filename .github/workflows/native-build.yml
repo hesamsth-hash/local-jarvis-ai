@@ -109,11 +109,14 @@ jobs:
               tail -n 120 clean-test.log
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
-            # Also surface the tail as check annotations, so the failure text is
-            # readable from the run page without admin rights.
-            while IFS= read -r line; do
-              [ -n "$line" ] && echo "::error title=test::$line"
-            done < <(tail -n 40 clean-test.log)
+            # Surface the failing test name and panic as check annotations.
+            grep -nE 'FAILED|panicked|error\[|test result:' clean-test.log | head -20 | while IFS= read -r line; do
+              echo "::error title=test::$line"
+            done
+            # Also print the last 15 lines, one annotation each, as a fallback.
+            tail -n 15 clean-test.log | while IFS= read -r line; do
+              [ -n "$line" ] && echo "::notice title=test::$line"
+            done
           fi
           exit $status
 
