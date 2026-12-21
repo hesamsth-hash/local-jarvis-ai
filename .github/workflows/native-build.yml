@@ -105,6 +105,10 @@ jobs:
             while IFS= read -r line; do
               echo "::error title=test::${line:0:800}"
             done < <(grep -E '^error|FAILED|panicked|left:|right:|test result' clean-test.log | head -40)
+            echo "::error title=test::--- tail of test.log ---"
+            while IFS= read -r line; do
+              [ -n "$line" ] && echo "::error title=test::${line:0:800}"
+            done < <(tail -n 40 clean-test.log)
           fi
           exit $status
 
