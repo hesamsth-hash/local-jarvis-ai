@@ -101,11 +101,23 @@ jobs:
           cargo test --release --target x86_64-pc-windows-msvc 2>&1 | tee test.log
           status=${PIPESTATUS[0]}
           if [ "$status" -ne 0 ]; then
+            sed -E 's/\x1B\[[0-9;]*[A-Za-z]//g' test.log > clean-test.log || cp test.log clean-test.log
             while IFS= read -r line; do
               echo "::error title=test::${line:0:800}"
-            done < <(grep -E 'FAILED|panicked|left:|right:|test result' test.log | head -40)
+            done < <(grep -E '^error|FAILED|panicked|left:|right:|test result' clean-test.log | head -40)
           fi
           exit $status
+
+      # Job logs need admin rights, so keep the raw test log as an artifact.
+      - name: Keep the test log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-log
+          path: |
+            native/test.log
+            native/clean-test.log
+          if-no-files-found: ignore
 
       - name: Build native exe
         run: cargo build --release --target x86_64-pc-windows-msvc
