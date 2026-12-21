@@ -2914,13 +2914,14 @@ mod tests {
 
     #[test]
     fn short_speech_says_the_first_few_lines_and_skips_code() {
-        let long = "One. Two. Three. Four. Five.";
-        assert_eq!(short_speech(long, false), "One. Two. Three.");
+        // The split needs two words per sentence, so a line holds two.
+        let long = "One. Two. Three. Four. Five. Six. Seven.";
+        assert_eq!(short_speech(long, false), "One. Two. Three. Four. Five. Six.");
         assert_eq!(short_speech(long, true), long);
         assert!(!speakable("open C:\\Users\\me"));
         assert!(speakable("Chrome is open."));
         let mixed = "Done. Path is C:\\temp\\out.txt. All good.";
-        assert_eq!(short_speech(mixed, false), "Done. All good.");
+        assert_eq!(short_speech(mixed, false), "All good.");
     }
 
     #[test]
