@@ -250,6 +250,7 @@ fn piper_voice() -> Option<PathBuf> {
     if let Some(home) = home() {
         let base = home.join(".jarvis");
         let names = [
+            "en_GB-northern_english_male-medium.onnx",
             "en_GB-alan-medium.onnx",
             "en_US-lessac-medium.onnx",
             "en_US-ljspeech-medium.onnx",

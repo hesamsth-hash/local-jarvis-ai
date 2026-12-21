@@ -109,6 +109,11 @@ jobs:
               tail -n 120 clean-test.log
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
+            # Also surface the tail as check annotations, so the failure text is
+            # readable from the run page without admin rights.
+            while IFS= read -r line; do
+              [ -n "$line" ] && echo "::error title=test::$line"
+            done < <(tail -n 40 clean-test.log)
           fi
           exit $status
 
