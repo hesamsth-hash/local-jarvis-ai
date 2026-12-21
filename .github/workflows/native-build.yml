@@ -97,18 +97,18 @@ jobs:
       - name: Run unit tests
         shell: bash
         run: |
+          echo "::error title=probe::unit test step started"
           set -o pipefail
           cargo test --release --target x86_64-pc-windows-msvc 2>&1 | tee test.log
           status=${PIPESTATUS[0]}
           if [ "$status" -ne 0 ]; then
             sed -E 's/\x1B\[[0-9;]*[A-Za-z]//g' test.log > clean-test.log || cp test.log clean-test.log
-            while IFS= read -r line; do
-              echo "::error title=test::${line:0:800}"
-            done < <(grep -E '^error|FAILED|panicked|left:|right:|test result' clean-test.log | head -40)
-            echo "::error title=test::--- tail of test.log ---"
-            while IFS= read -r line; do
-              [ -n "$line" ] && echo "::error title=test::${line:0:800}"
-            done < <(tail -n 40 clean-test.log)
+            {
+              echo "## Unit test failure"
+              echo '```'
+              tail -n 120 clean-test.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
           exit $status
 
