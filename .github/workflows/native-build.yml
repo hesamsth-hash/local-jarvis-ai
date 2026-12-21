@@ -109,13 +109,11 @@ jobs:
               tail -n 120 clean-test.log
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
+            # A fixed annotation to confirm the if-block runs.
+            echo "::error title=test::IFBLOCK_RAN"
             # Surface the failing test name and panic as check annotations.
             grep -nE 'FAILED|panicked|error\[|test result:' clean-test.log | head -20 | while IFS= read -r line; do
               echo "::error title=test::$line"
-            done
-            # Also print the last 15 lines, one annotation each, as a fallback.
-            tail -n 15 clean-test.log | while IFS= read -r line; do
-              [ -n "$line" ] && echo "::notice title=test::$line"
             done
           fi
           exit $status
