@@ -64,6 +64,7 @@ jobs:
       - name: Typecheck (fast fail with file/line annotations)
         shell: bash
         run: |
+          set +e
           set -o pipefail
           cargo check --release --target x86_64-pc-windows-msvc --message-format=short 2>&1 | tee check.log
           status=${PIPESTATUS[0]}
@@ -98,6 +99,7 @@ jobs:
         shell: bash
         run: |
           echo "::error title=probe::unit test step started"
+          set +e
           set -o pipefail
           cargo test --release --target x86_64-pc-windows-msvc 2>&1 | tee test.log
           status=${PIPESTATUS[0]}
@@ -127,12 +129,14 @@ jobs:
         if: failure()
         shell: bash
         run: |
-          if [ -f native/clean-test.log ]; then
+          log=native/clean-test.log
+          [ -f "$log" ] || log=native/test.log
+          if [ -f "$log" ]; then
             echo "::error title=test::REPORT_STEP_RAN"
-            grep -nE 'FAILED|panicked|error\[|test result:|running' native/clean-test.log | head -30 | while IFS= read -r line; do
+            grep -nE 'FAILED|panicked|error\[|test result:|running' "$log" | head -30 | while IFS= read -r line; do
               echo "::error title=test::$line"
             done
-            tail -n 20 native/clean-test.log | while IFS= read -r line; do
+            tail -n 20 "$log" | while IFS= read -r line; do
               [ -n "$line" ] && echo "::notice title=test::$line"
             done
           else
