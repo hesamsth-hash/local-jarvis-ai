@@ -210,27 +210,51 @@ fn home() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// Extra folders that may hold Piper and its voice models. `JARVIS_PIPER_DIR`
+/// is a `;`-separated list, so a machine-specific place such as D:\Apps\piper
+/// lives in the environment and never in the code. `JARVIS_PIPER` also counts
+/// when it names a folder.
+fn extra_piper_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(list) = std::env::var_os("JARVIS_PIPER_DIR") {
+        for entry in std::env::split_paths(&list) {
+            if entry.is_dir() && !dirs.contains(&entry) {
+                dirs.push(entry);
+            }
+        }
+    }
+    if let Some(dir) = std::env::var_os("JARVIS_PIPER").map(PathBuf::from) {
+        if dir.is_dir() && !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
 fn piper_exe() -> Option<PathBuf> {
-    let candidates = match std::env::var_os("JARVIS_PIPER").map(PathBuf::from) {
-        Some(path) if path.is_file() => vec![path],
-        Some(dir) => vec![
-            dir.join("piper.exe"),
-            dir.join("piper").join("piper.exe"),
-            dir.join("piper_windows_amd64").join("piper.exe"),
-        ],
-        None => home()
-            .map(|home| {
-                // The 2023.11 windows zip unpacks to piper\piper.exe; the setup
-                // script flattens it to .jarvis\piper\piper.exe.
-                let base = home.join(".jarvis").join("piper");
-                vec![
-                    base.join("piper.exe"),
-                    base.join("piper").join("piper.exe"),
-                    base.join("piper_windows_amd64").join("piper.exe"),
-                ]
-            })
-            .unwrap_or_default(),
-    };
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(path) = std::env::var_os("JARVIS_PIPER").map(PathBuf::from) {
+        if path.is_file() {
+            candidates.push(path);
+        } else {
+            candidates.push(path.join("piper.exe"));
+            candidates.push(path.join("piper").join("piper.exe"));
+            candidates.push(path.join("piper_windows_amd64").join("piper.exe"));
+        }
+    }
+    if let Some(home) = home() {
+        // The 2023.11 windows zip unpacks to piper\piper.exe; the setup
+        // script flattens it to .jarvis\piper\piper.exe.
+        let base = home.join(".jarvis").join("piper");
+        candidates.push(base.join("piper.exe"));
+        candidates.push(base.join("piper").join("piper.exe"));
+        candidates.push(base.join("piper_windows_amd64").join("piper.exe"));
+    }
+    for dir in extra_piper_dirs() {
+        candidates.push(dir.join("piper.exe"));
+        candidates.push(dir.join("piper").join("piper.exe"));
+        candidates.push(dir.join("piper_windows_amd64").join("piper.exe"));
+    }
     candidates.into_iter().find(|path| path.is_file())
 }
 
@@ -247,18 +271,26 @@ fn piper_voice() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("JARVIS_PIPER_VOICE").map(PathBuf::from) {
         candidates.push(path);
     }
+    let names = [
+        "en_GB-northern_english_male-medium.onnx",
+        "en_GB-alan-medium.onnx",
+        "en_US-lessac-medium.onnx",
+        "en_US-ljspeech-medium.onnx",
+        "en_US-hfc_male-medium.onnx",
+    ];
     if let Some(home) = home() {
         let base = home.join(".jarvis");
-        let names = [
-            "en_GB-northern_english_male-medium.onnx",
-            "en_GB-alan-medium.onnx",
-            "en_US-lessac-medium.onnx",
-            "en_US-ljspeech-medium.onnx",
-        ];
         for name in names {
             for folder in ["models", "voices", "piper"] {
                 candidates.push(base.join(folder).join(name));
             }
+        }
+    }
+    for dir in extra_piper_dirs() {
+        for name in names {
+            candidates.push(dir.join(name));
+            candidates.push(dir.join("models").join(name));
+            candidates.push(dir.join("voices").join(name));
         }
     }
     // Piper needs the config beside the model; half a voice doesn't work.
@@ -290,6 +322,22 @@ pub struct Voice {
     pub path: PathBuf,
 }
 
+fn add_voices_in(folder: &Path, found: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) == Some("onnx")
+            && path.is_file()
+            && with_json(&path).is_file()
+            && !found.contains(&path)
+        {
+            found.push(path);
+        }
+    }
+}
+
 /// Every installed Piper voice that has its config beside it, sorted by name.
 pub fn voices() -> Vec<Voice> {
     let mut found: Vec<PathBuf> = Vec::new();
@@ -298,19 +346,13 @@ pub fn voices() -> Vec<Voice> {
     }
     if let Some(base) = home().map(|home| home.join(".jarvis")) {
         for folder in ["models", "voices", "piper"] {
-            let Ok(entries) = std::fs::read_dir(base.join(folder)) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.extension().and_then(|e| e.to_str()) == Some("onnx")
-                    && path.is_file()
-                    && with_json(&path).is_file()
-                    && !found.contains(&path)
-                {
-                    found.push(path);
-                }
-            }
+            add_voices_in(&base.join(folder), &mut found);
+        }
+    }
+    for dir in extra_piper_dirs() {
+        add_voices_in(&dir, &mut found);
+        for folder in ["models", "voices"] {
+            add_voices_in(&dir.join(folder), &mut found);
         }
     }
     let mut list: Vec<Voice> = found
@@ -324,6 +366,7 @@ pub fn voices() -> Vec<Voice> {
             let label = match name.as_str() {
                 "en_GB-alan-medium" => "Alan · British male".to_string(),
                 "en_GB-northern_english_male-medium" => "Northern · British male".to_string(),
+                "en_US-hfc_male-medium" => "HFC · US male".to_string(),
                 "en_US-ryan-high" => "Ryan · US male".to_string(),
                 "en_US-lessac-medium" => "Lessac · US female".to_string(),
                 "en_US-ljspeech-medium" => "LJSpeech · US female".to_string(),

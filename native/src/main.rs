@@ -12,10 +12,13 @@
 //          or /brain <name> for a local or cloud brain (/brain alone lists them)
 // Hearing: JARVIS_WHISPER_MODEL (defaults to %USERPROFILE%\.jarvis\models\
 //          ggml-base.en.bin), language JARVIS_WHISPER_LANG
-// Speaking: Piper when installed (JARVIS_PIPER / JARVIS_PIPER_VOICE /
-//          JARVIS_PIPER_LENGTH_SCALE), otherwise the Windows voice
+// Speaking: Piper when installed (JARVIS_PIPER / JARVIS_PIPER_DIR /
+//          JARVIS_PIPER_VOICE / JARVIS_PIPER_LENGTH_SCALE), otherwise the
+//          Windows voice. JARVIS_PIPER_DIR is a ;-separated list of extra
+//          folders that may hold piper.exe and voice models.
 // Setup:  powershell -ExecutionPolicy Bypass -File native\setup-voice.ps1
 // Check:  JARVIS.exe --voice-check prints the SPEAK row and its paths, then exits
+//         JARVIS.exe --voice-list lists every voice the panel can pick
 //         JARVIS.exe --voice-test speaks two lines and times each, then exits
 //
 // main.rs owns the state and layout; orb.rs paints the reactor, sys.rs samples
@@ -2841,6 +2844,20 @@ fn main() -> eframe::Result<()> {
     if std::env::args().skip(1).any(|arg| arg == "--voice-check") {
         apply_saved_voice(&store::Settings::load());
         println!("{}", tts::report());
+        return Ok(());
+    }
+
+    // List every voice the panel can pick, with its path, then exit.
+    if std::env::args().skip(1).any(|arg| arg == "--voice-list") {
+        apply_saved_voice(&store::Settings::load());
+        for voice in tts::voices() {
+            println!(
+                "{} — {} [{}]",
+                voice.label,
+                voice.name,
+                voice.path.display()
+            );
+        }
         return Ok(());
     }
 
