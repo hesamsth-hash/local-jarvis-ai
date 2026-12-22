@@ -129,10 +129,10 @@ jobs:
         if: failure()
         shell: bash
         run: |
-          log=native/clean-test.log
-          [ -f "$log" ] || log=native/test.log
+          # run steps use working-directory: native, so the logs are here.
+          log=clean-test.log
+          [ -f "$log" ] || log=test.log
           if [ -f "$log" ]; then
-            echo "::error title=test::REPORT_STEP_RAN"
             grep -nE 'FAILED|panicked|error\[|test result:|running' "$log" | head -30 | while IFS= read -r line; do
               echo "::error title=test::$line"
             done
