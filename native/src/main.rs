@@ -2825,15 +2825,28 @@ fn clamp_window(rect: store::WindowRect) -> (f32, f32, f32, f32) {
     (x, y, w, h)
 }
 
+/// Apply the saved voice and speed, so the command-line checks show and use the
+/// same voice as the window.
+fn apply_saved_voice(settings: &store::Settings) {
+    if let Some(speed) = settings.speed {
+        tts::set_speed(speed);
+    }
+    if let Some(voice) = &settings.voice {
+        tts::set_voice(Some(std::path::PathBuf::from(voice)));
+    }
+}
+
 fn main() -> eframe::Result<()> {
     // Asked for the voice readout only: print it and never open the window.
     if std::env::args().skip(1).any(|arg| arg == "--voice-check") {
+        apply_saved_voice(&store::Settings::load());
         println!("{}", tts::report());
         return Ok(());
     }
 
     // Measures the warm path on this machine, in this build, out loud.
     if std::env::args().skip(1).any(|arg| arg == "--voice-test") {
+        apply_saved_voice(&store::Settings::load());
         println!("{}", tts::self_test());
         return Ok(());
     }
@@ -2855,6 +2868,7 @@ fn main() -> eframe::Result<()> {
     // One short check of brain, voice, mic and hearing, saved and printed.
     if std::env::args().skip(1).any(|arg| arg == "--self-test") {
         let settings = store::Settings::load();
+        apply_saved_voice(&settings);
         let brain = loaded_brain(&settings);
         let mic = audio::Mic::open().map(|_| ());
         let report = selftest::run(
