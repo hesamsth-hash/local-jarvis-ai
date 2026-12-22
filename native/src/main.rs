@@ -202,6 +202,8 @@ struct Jarvis {
     speech_full: bool,
     /// True while the FACTS window is open.
     facts_open: bool,
+    /// True while the HELP window is open.
+    help_open: bool,
     /// OS input simulation (mouse, keyboard), ported from the Tauri commands.
     input_state: std::sync::Arc<input::InputState>,
     brain: brain::LlmConfig,
@@ -405,6 +407,7 @@ impl Jarvis {
             spoken_lines: 0,
             speech_full: settings_speech_full,
             facts_open: false,
+            help_open: false,
             input_state: std::sync::Arc::new(input::InputState::new()),
             brain,
             brain_url_input,
@@ -1434,6 +1437,10 @@ impl Jarvis {
                             .monospace(),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("Help").clicked() {
+                            self.help_open = true;
+                        }
+                        ui.add_space(10.0);
                         let (dot, _) =
                             ui.allocate_exact_size(egui::vec2(9.0, 9.0), Sense::hover());
                         ui.painter().circle_filled(dot.center(), 3.0, color);
@@ -1526,24 +1533,10 @@ impl Jarvis {
             .resizable(false)
             .frame(panel_frame(14.0))
             .show(ctx, |ui| {
-                // The help line keeps its room at the bottom; everything above
-                // it scrolls, so a short window never makes one section sit on
-                // another.
-                let help = "Ctrl+Space talk · /look · /status · /speed · /brain · /search · /weather · /app · /ls · /cp · /cut · /read · /write · /remember · /remind · /export · ENTER send · ESC quits";
-                // Split the panel by hand: the help text gets a fixed strip at
-                // the bottom, and the rest is the scroll area. A panel added for
-                // the help did not always take its space, so the fields could
-                // slide under the text.
-                let full = ui.available_rect_before_wrap();
-                let help_height = 58.0;
-                let help_rect = egui::Rect::from_min_max(
-                    egui::pos2(full.left(), full.bottom() - help_height),
-                    full.max,
-                );
-                let scroll_rect = egui::Rect::from_min_max(
-                    full.min,
-                    egui::pos2(full.right(), full.bottom() - help_height),
-                );
+                // The shortcut list lives in the HELP window now, so the whole
+                // side panel is one scroll area and no text is cut off at the
+                // bottom of a short window.
+                let scroll_rect = ui.available_rect_before_wrap();
                 ui.allocate_new_ui(egui::UiBuilder::new().max_rect(scroll_rect), |ui| {
                 egui::ScrollArea::vertical()
                     .max_height(scroll_rect.height())
@@ -1797,6 +1790,11 @@ impl Jarvis {
                                 }
                             }
                         });
+                    // Voices can appear after the window opened, for example
+                    // when JARVIS_PIPER_DIR is set or a model is copied in.
+                    if ui.small_button("Rescan voices").clicked() {
+                        self.voices = tts::voices();
+                    }
                 }
                 // Speed as two buttons: less is faster, like /speed.
                 field_label(ui, "SPEED");
@@ -1941,10 +1939,6 @@ impl Jarvis {
                 }
 
                     });
-                });
-                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(help_rect), |ui| {
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(help).size(9.0).color(DIM).monospace());
                 });
             });
 
@@ -2244,6 +2238,60 @@ impl Jarvis {
         }
     }
 
+    /// The HELP window: the shortcut list that used to sit at the bottom of
+    /// the side panel. The Help button opens it, and its cross closes it.
+    fn help_window(&mut self, ctx: &egui::Context) {
+        if !self.help_open {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("HELP")
+            .open(&mut open)
+            .default_width(420.0)
+            .resizable(true)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                let rows: [(&str, &str); 17] = [
+                    ("Ctrl+Space", "talk into the mic"),
+                    ("/look", "read the screen"),
+                    ("/status", "show what is ready"),
+                    ("/speed", "change the voice speed"),
+                    ("/brain", "show or set the brain"),
+                    ("/search", "search the web"),
+                    ("/weather", "show the weather"),
+                    ("/app", "open a program"),
+                    ("/ls", "list files"),
+                    ("/cp", "copy a file"),
+                    ("/cut", "move a file"),
+                    ("/read", "read a file"),
+                    ("/write", "write a file"),
+                    ("/remember", "save a fact"),
+                    ("/remind", "set a reminder"),
+                    ("/export", "save the chat to a file"),
+                    ("ENTER / ESC", "send a line / quit"),
+                ];
+                ui.label(
+                    RichText::new("Type a command, or hold Ctrl+Space and speak.")
+                        .size(10.0)
+                        .color(DIM),
+                );
+                ui.add_space(6.0);
+                egui::Grid::new("help-rows")
+                    .num_columns(2)
+                    .spacing([12.0, 4.0])
+                    .show(ui, |ui| {
+                        for (command, what) in rows {
+                            ui.label(RichText::new(command).size(10.0).color(CYAN).monospace());
+                            ui.label(RichText::new(what).size(10.0).color(TEXT));
+                            ui.end_row();
+                        }
+                    });
+            });
+        if !open {
+            self.help_open = false;
+        }
+    }
+
     fn save_window(&mut self) {
         if let Some(rect) = self.window_rect {
             if self.settings.window != Some(rect) {
@@ -2448,6 +2496,7 @@ impl eframe::App for Jarvis {
         self.top_bar(ctx);
         self.readout(ctx);
         self.facts_window(ctx);
+        self.help_window(ctx);
         let submit = self.composer(ctx);
         if submit {
             self.submit(ctx);

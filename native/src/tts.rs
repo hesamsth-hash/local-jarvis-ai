@@ -216,7 +216,7 @@ fn home() -> Option<PathBuf> {
 /// when it names a folder.
 fn extra_piper_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
-    if let Some(list) = std::env::var_os("JARVIS_PIPER_DIR") {
+    if let Some(list) = piper_dir_setting() {
         for entry in std::env::split_paths(&list) {
             if entry.is_dir() && !dirs.contains(&entry) {
                 dirs.push(entry);
@@ -229,6 +229,47 @@ fn extra_piper_dirs() -> Vec<PathBuf> {
         }
     }
     dirs
+}
+
+/// The `JARVIS_PIPER_DIR` value, read once and kept. Windows keeps a user's
+/// environment in the registry. A program started before the variable was set
+/// (a launcher, an editor) gets no copy of it, so when the process has no value
+/// the saved one is read too. That way the panel sees the same voices as a
+/// fresh command line, even when JARVIS was started from an old shell.
+fn piper_dir_setting() -> Option<std::ffi::OsString> {
+    static SAVED: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
+    SAVED.get_or_init(saved_piper_dir).clone()
+}
+
+fn saved_piper_dir() -> Option<std::ffi::OsString> {
+    if let Some(value) = std::env::var_os("JARVIS_PIPER_DIR") {
+        return Some(value);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // reg.exe is part of Windows and prints one line per value:
+        //     JARVIS_PIPER_DIR    REG_SZ    D:\Apps\piper
+        let output = std::process::Command::new("reg")
+            .args(["query", "HKCU\\Environment", "/v", "JARVIS_PIPER_DIR"])
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        for line in text.lines() {
+            let Some(rest) = line.trim().strip_prefix("JARVIS_PIPER_DIR") else {
+                continue;
+            };
+            let Some(value) = rest.trim().strip_prefix("REG_SZ") else {
+                continue;
+            };
+            let value = value.trim();
+            if !value.is_empty() {
+                return Some(std::ffi::OsString::from(value));
+            }
+        }
+    }
+    None
 }
 
 fn piper_exe() -> Option<PathBuf> {
