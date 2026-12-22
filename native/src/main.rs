@@ -2734,7 +2734,7 @@ fn short_speech(text: &str, full: bool) -> String {
         if !speakable(&line) {
             continue;
         }
-        out.push_str(line.trim_end());
+        out.push_str(line.trim());
         out.push(' ');
         said += 1;
     }
