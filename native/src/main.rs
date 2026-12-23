@@ -49,7 +49,9 @@ mod tts;
 mod update;
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, RichText, Sense, Stroke};
@@ -177,6 +179,16 @@ fn trim_chars(text: &str, limit: usize) -> String {
     out
 }
 
+/// The first line of a tool result, cut short, for the step line in the panel.
+fn step_result(text: &str) -> String {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+    trim_chars(line, 72)
+}
+
 struct Jarvis {
     input: String,
     turns: Vec<Turn>,
@@ -191,6 +203,19 @@ struct Jarvis {
     stream_rx: Receiver<String>,
     stream_tx: Sender<String>,
     live: String,
+    /// Tool steps of the current answer: the tool line, and None while it runs
+    /// or Some(short result) when it is done. Shown in the transcript like an
+    /// agent tool chain.
+    steps: Vec<(String, Option<String>)>,
+    step_rx: Receiver<String>,
+    step_tx: Sender<String>,
+    /// True while an answer runs, so the STOP button can cancel it.
+    asking: bool,
+    /// Number of the current answer run. STOP raises it; a worker with an old
+    /// number sees the change and sends nothing more.
+    run: Arc<AtomicU64>,
+    /// The brain is in the middle of a tool call; the orb spins faster.
+    tool_busy: bool,
     /// Words of the reply the voice has not said yet, so the first sentence can
     /// start before the last one has been written.
     speech_left: String,
@@ -294,6 +319,7 @@ impl Jarvis {
         let (reply_tx, reply_rx) = channel();
         let (local_tx, local_rx) = channel();
         let (stream_tx, stream_rx) = channel();
+        let (step_tx, step_rx) = channel();
         let (brain_test_tx, brain_test_rx) = channel();
         let (setup_tx, setup_rx) = channel();
         let (local_scan_tx, local_scan_rx) = channel();
@@ -402,6 +428,12 @@ impl Jarvis {
             stream_rx,
             stream_tx,
             live: String::new(),
+            steps: Vec::new(),
+            step_rx,
+            step_tx,
+            asking: false,
+            run: Arc::new(AtomicU64::new(0)),
+            tool_busy: false,
             speech_left: String::new(),
             spoke: false,
             spoken_lines: 0,
@@ -506,7 +538,10 @@ impl Jarvis {
     fn ask(&mut self, ctx: &egui::Context, text: String) {
         self.push(true, text.clone(), false);
         self.busy = true;
+        self.asking = true;
         self.live.clear();
+        self.steps.clear();
+        self.tool_busy = false;
         self.spoken_lines = 0;
 
         // Recent conversation history gives the brain multi-turn memory, trimmed
@@ -526,12 +561,21 @@ impl Jarvis {
         let key = self.brain.key.clone();
         let tx = self.reply_tx.clone();
         let stream_tx = self.stream_tx.clone();
+        let step_tx = self.step_tx.clone();
+        let run = self.run.clone();
+        let id = run.fetch_add(1, Ordering::SeqCst) + 1;
         let ctx = ctx.clone();
         let input = self.input_state.clone();
         std::thread::spawn(move || {
             let tools = tools::definitions();
             let stream_ctx = ctx.clone();
+            let stream_run = run.clone();
             let mut sink = move |delta: &str| {
+                // A stopped answer goes quiet at once, even if the model keeps
+                // sending text.
+                if stream_run.load(Ordering::SeqCst) != id {
+                    return;
+                }
                 let _ = stream_tx.send(delta.to_string());
                 stream_ctx.request_repaint();
             };
@@ -542,6 +586,9 @@ impl Jarvis {
             let mut final_answer: Result<String, String> = Err("The brain didn't answer.".to_string());
             let mut last_result: Option<String> = None;
             for _ in 0..8 {
+                if run.load(Ordering::SeqCst) != id {
+                    return;
+                }
                 match brain::chat_turn_stream(&url, &model, key.as_deref(), &messages, &tools, &mut sink) {
                     Ok(brain::TurnResult::Final(t)) => {
                         final_answer = Ok(t);
@@ -569,6 +616,15 @@ impl Jarvis {
                         }));
                         let mut pending_image: Option<String> = None;
                         for call in &calls {
+                            if run.load(Ordering::SeqCst) != id {
+                                return;
+                            }
+                            // Tell the panel what the brain is doing, like an
+                            // agent tool chain: one line per call, then the
+                            // short result on the same line.
+                            let label = tools::step_label(&call.name, &call.arguments);
+                            let _ = step_tx.send(format!("S\t{label}"));
+                            ctx.request_repaint();
                             // `look` attaches the screen to the conversation so the
                             // next turn can actually see it; normal tools return text.
                             let result = if call.name == "look" {
@@ -585,6 +641,8 @@ impl Jarvis {
                             } else {
                                 tools::execute(&call.name, &call.arguments, &input)
                             };
+                            let _ = step_tx.send(format!("D\t{label}\t{}", step_result(&result)));
+                            ctx.request_repaint();
                             last_result = Some(result.clone());
                             messages.push(serde_json::json!({
                                 "role": "tool",
@@ -613,9 +671,33 @@ impl Jarvis {
                     final_answer = Ok(result);
                 }
             }
-            let _ = tx.send(final_answer);
+            if run.load(Ordering::SeqCst) == id {
+                let _ = tx.send(final_answer);
+            }
             ctx.request_repaint();
         });
+    }
+
+    /// STOP: cancel the running answer and its tool chain. The worker keeps its
+    /// old run number, so a late reply or tool step is dropped.
+    fn stop(&mut self) {
+        if !self.asking {
+            return;
+        }
+        self.run.fetch_add(1, Ordering::SeqCst);
+        self.asking = false;
+        self.busy = false;
+        self.tool_busy = false;
+        self.live.clear();
+        self.speech_left.clear();
+        self.spoke = false;
+        self.spoken_lines = 0;
+        for step in &mut self.steps {
+            if step.1.is_none() {
+                step.1 = Some("stopped".to_string());
+            }
+        }
+        self.push(false, "Stopped.".to_string(), false);
     }
 
     fn submit(&mut self, ctx: &egui::Context) {
@@ -1135,8 +1217,30 @@ impl Jarvis {
             self.speech_left.push_str(&chunk);
             self.speak_ready(false);
         }
+        while let Ok(msg) = self.step_rx.try_recv() {
+            let mut parts = msg.splitn(3, '\t');
+            let kind = parts.next().unwrap_or("");
+            let label = parts.next().unwrap_or("").to_string();
+            let detail = parts.next().unwrap_or("").to_string();
+            if kind == "S" {
+                self.tool_busy = true;
+                self.steps.push((label, None));
+            } else if kind == "D" {
+                self.tool_busy = false;
+                if let Some(step) = self
+                    .steps
+                    .iter_mut()
+                    .rev()
+                    .find(|s| s.0 == label && s.1.is_none())
+                {
+                    step.1 = Some(detail);
+                }
+            }
+        }
         while let Ok(reply) = self.reply_rx.try_recv() {
             self.busy = false;
+            self.asking = false;
+            self.tool_busy = false;
             self.live.clear();
             match reply {
                 Ok(text) => {
@@ -2409,6 +2513,9 @@ impl Jarvis {
     /// Returns true when the user pressed ENTER with text to send.
     fn composer(&mut self, ctx: &egui::Context) -> bool {
         let mut submit = false;
+        let mut want_stop = false;
+        // Dots after "thinking" or "tools" blink, so it is clear that work goes on.
+        let blink = ((ctx.input(|i| i.time) * 2.5) as usize) % 4;
         egui::TopBottomPanel::bottom("composer")
             .exact_height(COMPOSER_HEIGHT)
             .frame(panel_frame(14.0))
@@ -2429,13 +2536,39 @@ impl Jarvis {
                             ui.label(RichText::new(&turn.text).size(13.0).color(TEXT));
                             ui.add_space(6.0);
                         }
+                        // The tool chain: one line per tool call of this answer,
+                        // with a tick when the call is done.
+                        if !self.steps.is_empty() {
+                            ui.label(RichText::new("TOOL CHAIN").size(8.5).color(DIM).monospace());
+                            for (label, detail) in &self.steps {
+                                let (mark, color) = if detail.is_some() {
+                                    ("✓", DIM)
+                                } else {
+                                    ("…", CYAN)
+                                };
+                                let text = match detail {
+                                    Some(d) if !d.is_empty() => {
+                                        format!("{mark} {label}  →  {d}")
+                                    }
+                                    _ => format!("{mark} {label}"),
+                                };
+                                ui.label(RichText::new(text).size(10.0).color(color).monospace());
+                            }
+                            ui.add_space(4.0);
+                        }
                         if !self.live.is_empty() {
                             ui.label(RichText::new("JARVIS").size(9.0).color(CYAN).monospace());
                             ui.label(RichText::new(&self.live).size(13.0).color(TEXT));
                             ui.add_space(6.0);
                         }
                         if self.busy || self.transcribing {
-                            ui.label(RichText::new("…").size(13.0).color(DIM));
+                            let what = if self.tool_busy { "tools" } else { "thinking" };
+                            ui.label(
+                                RichText::new(format!("{what}{}", ".".repeat(1 + blink)))
+                                    .size(10.5)
+                                    .color(DIM)
+                                    .monospace(),
+                            );
                         }
                     });
 
@@ -2453,7 +2586,9 @@ impl Jarvis {
                             } else {
                                 "type, then ENTER"
                             })
-                            .desired_width(f32::INFINITY)
+                            .desired_width(
+                                (ui.available_width() - if self.asking { 66.0 } else { 0.0 }).max(80.0),
+                            )
                             .text_color(TEXT)
                             .font(egui::FontId::proportional(14.0)),
                     );
@@ -2471,8 +2606,28 @@ impl Jarvis {
                         field.request_focus();
                         submit = true;
                     }
+                    if self.asking
+                        && ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("STOP")
+                                        .size(10.0)
+                                        .color(AMBER)
+                                        .monospace()
+                                        .strong(),
+                                )
+                                .fill(Color32::from_rgb(48, 26, 8)),
+                            )
+                            .on_hover_text("Stop the answer and leave the tool chain.")
+                            .clicked()
+                    {
+                        want_stop = true;
+                    }
                 });
             });
+        if want_stop {
+            self.stop();
+        }
         submit
     }
 }
@@ -2521,7 +2676,12 @@ impl eframe::App for Jarvis {
                 let energy = if self.listening {
                     (level * 1.4).clamp(0.25, 1.0)
                 } else if self.busy || self.transcribing {
-                    0.55 + 0.45 * (time * 3.0).sin() as f32
+                    let base = 0.55 + 0.45 * (time * 3.0).sin() as f32;
+                    if self.tool_busy {
+                        (base + 0.15).min(1.0)
+                    } else {
+                        base
+                    }
                 } else {
                     0.15 + 0.10 * (time * 0.9).sin() as f32
                 };
@@ -2530,7 +2690,11 @@ impl eframe::App for Jarvis {
                 } else if self.transcribing {
                     "HEARING"
                 } else if self.busy {
-                    "PROCESSING"
+                    if self.tool_busy {
+                        "TOOL CALL"
+                    } else {
+                        "PROCESSING"
+                    }
                 } else if self.stats.ready() {
                     "STANDBY"
                 } else {

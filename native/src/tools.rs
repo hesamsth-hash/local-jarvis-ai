@@ -152,6 +152,50 @@ pub fn definitions() -> Value {
     ])
 }
 
+/// One short line that says what a tool call does, for the tool chain in the
+/// transcript. It never shows a key or a secret: only the arguments that name
+/// the work.
+pub fn step_label(name: &str, args: &Value) -> String {
+    let a = |key: &str| s(args, key);
+    match name {
+        "look" | "screenshot" => "see the screen".to_string(),
+        "mouse_click" => format!("click {}", arg_or(args, "button", "left")),
+        "mouse_move" => format!("move mouse to {}, {}", a("x"), a("y")),
+        "mouse_scroll" => format!("scroll {}", a("amount")),
+        "mouse_double_click" => "double-click".to_string(),
+        "mouse_drag" => format!("drag {}, {} to {}, {}", a("from_x"), a("from_y"), a("to_x"), a("to_y")),
+        "mouse_draw" => "draw on the screen".to_string(),
+        "key_press" => format!("key {}", a("key")),
+        "type_text" => format!("type  {}", short(&a("text"), 50)),
+        "run_command" => format!("run  {}", short(&a("command"), 60)),
+        "open" => format!("open  {}", short(&a("target"), 60)),
+        "launch_app" => format!("start  {}", short(&a("name"), 40)),
+        "notify" => format!("notify  {}", short(&a("title"), 40)),
+        "file_list" => format!("list  {}", short(&a("dir"), 60)),
+        "file_read" => format!("read  {}", short(&a("path"), 60)),
+        "file_write" => format!("write  {}", short(&a("path"), 60)),
+        "file_copy" => format!("copy  {}", short(&a("from"), 50)),
+        "file_rename" => format!("move  {}", short(&a("from"), 50)),
+        "file_delete" => format!("delete  {}", short(&a("path"), 60)),
+        "remember" => format!("remember  {}", short(&a("fact"), 50)),
+        "recall" => format!("recall  {}", short(&a("query"), 40)),
+        "reminder_add" => format!("remind  {}", short(&a("text"), 50)),
+        "web_search" => format!("search  {}", short(&a("query"), 50)),
+        "weather" => format!("weather  {}", short(&a("place"), 40)),
+        other => other.replace('_', " "),
+    }
+}
+
+/// One line, cut to `limit` characters.
+fn short(text: &str, limit: usize) -> String {
+    let one: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() <= limit {
+        one
+    } else {
+        format!("{}…", one.chars().take(limit).collect::<String>())
+    }
+}
+
 const MAX_TOOL_RESULT: usize = 2000;
 
 fn truncate_result(s: String) -> String {

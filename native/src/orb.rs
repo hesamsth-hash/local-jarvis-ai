@@ -29,9 +29,13 @@ pub fn draw(painter: &Painter, center: Pos2, radius: f32, time: f64, state: &Orb
         Stroke::new(1.0_f32, accent.gamma_multiply(0.08)),
     );
 
+    // Busy motion: the rings turn faster, a bright dot orbits the arcs and a
+    // wave runs outward, so work in progress is easy to see from a distance.
+    let spin = 1.0 + energy * 2.5;
+
     // Tick ring
     for i in 0..72 {
-        let angle = i as f32 / 72.0 * TAU - t * 0.08;
+        let angle = i as f32 / 72.0 * TAU - t * 0.08 * spin;
         let major = i % 6 == 0;
         let (inner, outer) = if major { (0.93, 0.995) } else { (0.955, 0.978) };
         painter.line_segment(
@@ -47,17 +51,40 @@ pub fn draw(painter: &Painter, center: Pos2, radius: f32, time: f64, state: &Orb
     }
 
     // Counter-rotating arcs
-    arc(painter, center, radius * 0.82, t * 0.55, 0.55, 0.30, accent.gamma_multiply(0.75));
-    arc(painter, center, radius * 0.72, -t * 0.85, 0.34, 0.18, accent.gamma_multiply(0.55));
+    arc(painter, center, radius * 0.82, t * 0.55 * spin, 0.55, 0.30, accent.gamma_multiply(0.75));
+    arc(painter, center, radius * 0.72, -t * 0.85 * spin, 0.34, 0.18, accent.gamma_multiply(0.55));
     arc(
         painter,
         center,
         radius * 0.63,
-        t * 1.15,
+        t * 1.15 * spin,
         0.22,
         0.12,
         accent.gamma_multiply(live.min(1.0)),
     );
+
+    // Orbiting dot on the outer arc, with a soft halo.
+    let dot = on_circle(center, radius * 0.82, t * (0.9 + energy * 2.6));
+    painter.circle_filled(
+        dot,
+        radius * (0.05 + 0.05 * energy),
+        accent.gamma_multiply(0.10 + 0.16 * energy),
+    );
+    painter.circle_filled(
+        dot,
+        radius * (0.016 + 0.014 * energy),
+        accent.gamma_multiply(0.55 + 0.45 * energy),
+    );
+
+    // Outward wave while busy.
+    if energy > 0.4 {
+        let wave = (t * 1.3).fract();
+        painter.circle_stroke(
+            center,
+            radius * (0.25 + 0.72 * wave),
+            Stroke::new(1.5_f32, accent.gamma_multiply(0.45 * (1.0 - wave))),
+        );
+    }
 
     // Inner glow
     for (i, scale) in [0.56_f32, 0.50, 0.44].into_iter().enumerate() {
@@ -71,7 +98,7 @@ pub fn draw(painter: &Painter, center: Pos2, radius: f32, time: f64, state: &Orb
 
     // Radial spokes — the "ruler" feel from the concept, kept subtle.
     for i in 0..36 {
-        let angle = i as f32 / 36.0 * TAU + t * 0.22;
+        let angle = i as f32 / 36.0 * TAU + t * 0.22 * spin;
         let len = if i % 3 == 0 { 0.05 } else { 0.028 };
         painter.line_segment(
             [
