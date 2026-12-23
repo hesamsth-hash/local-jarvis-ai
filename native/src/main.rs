@@ -179,6 +179,58 @@ fn trim_chars(text: &str, limit: usize) -> String {
     out
 }
 
+/// Mix two colours; 0 gives `a`, 1 gives `b`.
+fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0_f32, 1.0_f32);
+    let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgba_unmultiplied(
+        f(a.r(), b.r()),
+        f(a.g(), b.g()),
+        f(a.b(), b.b()),
+        f(a.a(), b.a()),
+    )
+}
+
+/// A small button that brightens under the mouse and sinks a little while it is
+/// pressed, so a click has a visible answer.
+fn anim_button(
+    ui: &mut egui::Ui,
+    text: &str,
+    fill: Color32,
+    glow: Color32,
+    text_color: Color32,
+    hot: Color32,
+) -> egui::Response {
+    let font = egui::FontId::monospace(10.0);
+    let width = ui.fonts(|f| {
+        f.layout_no_wrap(text.to_string(), font.clone(), text_color)
+            .size()
+            .x
+    }) + 18.0_f32;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 22.0_f32), Sense::click());
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(response.id.with("hover"), response.hovered(), 0.12_f32);
+    let press = ui.ctx().animate_bool_with_time(
+        response.id.with("press"),
+        response.is_pointer_button_down_on(),
+        0.05_f32,
+    );
+    let sunk = rect.translate(egui::vec2(0.0, press * 1.5_f32));
+    let painter = ui.painter();
+    let edge = mix(fill, glow, hover);
+    painter.rect_filled(sunk, 5.0_f32, edge);
+    painter.rect_stroke(sunk, 5.0_f32, Stroke::new(1.0_f32, mix(LINE, glow, hover.max(0.45_f32))));
+    painter.text(
+        sunk.center(),
+        egui::Align2::CENTER_CENTER,
+        text,
+        font,
+        mix(text_color, hot, hover),
+    );
+    response
+}
+
 /// The first line of a tool result, cut short, for the step line in the panel.
 fn step_result(text: &str) -> String {
     let line = text
@@ -1541,7 +1593,16 @@ impl Jarvis {
                             .monospace(),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("Help").clicked() {
+                        if anim_button(
+                            ui,
+                            "HELP",
+                            PANEL,
+                            Color32::from_rgb(26, 44, 64),
+                            DIM,
+                            CYAN,
+                        )
+                        .clicked()
+                        {
                             self.help_open = true;
                         }
                         ui.add_space(10.0);
@@ -2315,6 +2376,7 @@ impl Jarvis {
         }
         let mut open = true;
         egui::Window::new("FACTS")
+            .fade_in(true)
             .open(&mut open)
             .default_width(380.0)
             .default_height(300.0)
@@ -2350,6 +2412,7 @@ impl Jarvis {
         }
         let mut open = true;
         egui::Window::new("HELP")
+            .fade_in(true)
             .open(&mut open)
             .default_width(420.0)
             .resizable(true)
@@ -2607,19 +2670,16 @@ impl Jarvis {
                         submit = true;
                     }
                     if self.asking
-                        && ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("STOP")
-                                        .size(10.0)
-                                        .color(AMBER)
-                                        .monospace()
-                                        .strong(),
-                                )
-                                .fill(Color32::from_rgb(48, 26, 8)),
-                            )
-                            .on_hover_text("Stop the answer and leave the tool chain.")
-                            .clicked()
+                        && anim_button(
+                            ui,
+                            "STOP",
+                            Color32::from_rgb(48, 26, 8),
+                            Color32::from_rgb(96, 52, 14),
+                            AMBER,
+                            Color32::from_rgb(255, 226, 176),
+                        )
+                        .on_hover_text("Stop the answer and leave the tool chain.")
+                        .clicked()
                     {
                         want_stop = true;
                     }
@@ -2640,6 +2700,11 @@ impl eframe::App for Jarvis {
             install_style(ctx);
         }
         self.poll(ctx);
+        // Keep repainting while an answer runs, so Windows does not mark the
+        // window as "not responding" during a long brain request.
+        if self.busy || self.asking || self.transcribing {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
         self.tray_commands(ctx);
         self.voice_keys(ctx);
         self.wake_tick(ctx);
