@@ -18,8 +18,11 @@ pub fn draw(painter: &Painter, center: Pos2, radius: f32, time: f64, state: &Orb
     let t = time as f32;
     let accent = state.accent;
     let energy = state.energy.clamp(0.0, 1.0);
-    let breathe = 0.5 + 0.5 * (t * 1.1).sin();
-    let live = 0.55 + 0.45 * breathe + energy * 0.6;
+    // Only real work (energies above idle) speeds the orb up, so standby is
+    // clearly calmer than listening, processing or a tool call.
+    let work = ((energy - 0.28) / 0.72).clamp(0.0, 1.0);
+    let breathe = 0.5 + 0.5 * (t * 0.9).sin();
+    let live = 0.55 + 0.45 * breathe + work * 0.6;
 
     // Housing
     painter.circle_stroke(center, radius, Stroke::new(1.0_f32, accent.gamma_multiply(0.14)));
@@ -29,9 +32,10 @@ pub fn draw(painter: &Painter, center: Pos2, radius: f32, time: f64, state: &Orb
         Stroke::new(1.0_f32, accent.gamma_multiply(0.08)),
     );
 
-    // Standby turns slowly (spin 0.35); busy turns faster, a bright dot orbits
-    // the arcs and a wave runs outward, so work is easy to see from a distance.
-    let spin = 0.35 + energy * 3.15;
+    // Standby turns slowly (spin 0.18, about one turn a minute); busy turns
+    // faster, a bright dot orbits the arcs and a wave runs outward, so work is
+    // easy to see from a distance.
+    let spin = 0.18 + work * 3.3;
 
     // Tick ring
     for i in 0..72 {
@@ -64,25 +68,25 @@ pub fn draw(painter: &Painter, center: Pos2, radius: f32, time: f64, state: &Orb
     );
 
     // Orbiting dot on the outer arc, with a soft halo.
-    let dot = on_circle(center, radius * 0.82, t * (0.32 + energy * 3.1));
+    let dot = on_circle(center, radius * 0.82, t * (0.16 + work * 3.2));
     painter.circle_filled(
         dot,
-        radius * (0.05 + 0.05 * energy),
-        accent.gamma_multiply(0.10 + 0.16 * energy),
+        radius * (0.045 + 0.05 * work),
+        accent.gamma_multiply(0.10 + 0.16 * work),
     );
     painter.circle_filled(
         dot,
-        radius * (0.016 + 0.014 * energy),
-        accent.gamma_multiply(0.55 + 0.45 * energy),
+        radius * (0.016 + 0.014 * work),
+        accent.gamma_multiply(0.45 + 0.55 * work),
     );
 
     // Outward wave while busy.
-    if energy > 0.4 {
+    if work > 0.1 {
         let wave = (t * 1.3).fract();
         painter.circle_stroke(
             center,
             radius * (0.25 + 0.72 * wave),
-            Stroke::new(1.5_f32, accent.gamma_multiply(0.45 * (1.0 - wave))),
+            Stroke::new(1.5_f32, accent.gamma_multiply(0.45 * work * (1.0 - wave))),
         );
     }
 
@@ -105,7 +109,7 @@ pub fn draw(painter: &Painter, center: Pos2, radius: f32, time: f64, state: &Orb
                 on_circle(center, radius * 0.40, angle),
                 on_circle(center, radius * (0.40 + len), angle),
             ],
-            Stroke::new(1.0_f32, accent.gamma_multiply(0.12 + energy * 0.25)),
+            Stroke::new(1.0_f32, accent.gamma_multiply(0.12 + work * 0.25)),
         );
     }
 

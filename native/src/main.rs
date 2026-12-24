@@ -2743,14 +2743,14 @@ impl eframe::App for Jarvis {
                 let energy = if self.listening {
                     (level * 1.4).clamp(0.25, 1.0)
                 } else if self.busy || self.transcribing {
-                    let base = 0.55 + 0.45 * (time * 3.0).sin() as f32;
+                    let base = 0.70 + 0.30 * (time * 3.0).sin() as f32;
                     if self.tool_busy {
                         (base + 0.15).min(1.0)
                     } else {
                         base
                     }
                 } else {
-                    0.15 + 0.10 * (time * 0.9).sin() as f32
+                    0.05 + 0.05 * (time * 0.9).sin() as f32
                 };
                 let label = if self.listening {
                     "LISTENING"
