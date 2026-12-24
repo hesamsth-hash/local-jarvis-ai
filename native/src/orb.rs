@@ -18,7 +18,7 @@ pub fn draw(painter: &Painter, center: Pos2, radius: f32, time: f64, state: &Orb
     let t = time as f32;
     let accent = state.accent;
     let energy = state.energy.clamp(0.0, 1.0);
-    let breathe = 0.5 + 0.5 * (t * 1.6).sin();
+    let breathe = 0.5 + 0.5 * (t * 1.1).sin();
     let live = 0.55 + 0.45 * breathe + energy * 0.6;
 
     // Housing
@@ -29,9 +29,9 @@ pub fn draw(painter: &Painter, center: Pos2, radius: f32, time: f64, state: &Orb
         Stroke::new(1.0_f32, accent.gamma_multiply(0.08)),
     );
 
-    // Busy motion: the rings turn faster, a bright dot orbits the arcs and a
-    // wave runs outward, so work in progress is easy to see from a distance.
-    let spin = 1.0 + energy * 2.5;
+    // Standby turns slowly (spin 0.35); busy turns faster, a bright dot orbits
+    // the arcs and a wave runs outward, so work is easy to see from a distance.
+    let spin = 0.35 + energy * 3.15;
 
     // Tick ring
     for i in 0..72 {
@@ -64,7 +64,7 @@ pub fn draw(painter: &Painter, center: Pos2, radius: f32, time: f64, state: &Orb
     );
 
     // Orbiting dot on the outer arc, with a soft halo.
-    let dot = on_circle(center, radius * 0.82, t * (0.9 + energy * 2.6));
+    let dot = on_circle(center, radius * 0.82, t * (0.32 + energy * 3.1));
     painter.circle_filled(
         dot,
         radius * (0.05 + 0.05 * energy),

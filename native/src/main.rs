@@ -36,6 +36,7 @@ mod input;
 mod memory;
 mod orb;
 mod reminders;
+mod rtl;
 mod screen;
 mod selftest;
 mod setup;
@@ -362,6 +363,7 @@ struct Jarvis {
 
 impl Jarvis {
     fn new(cc: &eframe::CreationContext<'_>, settings: store::Settings) -> Self {
+        install_fonts(&cc.egui_ctx);
         install_style(&cc.egui_ctx);
         tray::spawn();
 
@@ -2596,7 +2598,7 @@ impl Jarvis {
                                 (false, false) => ("JARVIS", CYAN),
                             };
                             ui.label(RichText::new(who).size(9.0).color(color).monospace());
-                            ui.label(RichText::new(&turn.text).size(13.0).color(TEXT));
+                            ui.label(RichText::new(rtl::visual(&turn.text)).size(13.0).color(TEXT));
                             ui.add_space(6.0);
                         }
                         // The tool chain: one line per tool call of this answer,
@@ -2621,7 +2623,7 @@ impl Jarvis {
                         }
                         if !self.live.is_empty() {
                             ui.label(RichText::new("JARVIS").size(9.0).color(CYAN).monospace());
-                            ui.label(RichText::new(&self.live).size(13.0).color(TEXT));
+                            ui.label(RichText::new(rtl::visual(&self.live)).size(13.0).color(TEXT));
                             ui.add_space(6.0);
                         }
                         if self.busy || self.transcribing {
@@ -2788,6 +2790,30 @@ impl eframe::App for Jarvis {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.save_window();
         tray::shutdown();
+    }
+}
+
+/// Add a Windows font with Persian/Arabic glyphs as a fallback, so Persian
+/// words draw as letters and not as empty squares. The default egui fonts
+/// have no Arabic glyphs.
+fn install_fonts(ctx: &egui::Context) {
+    for name in ["tahoma.ttf", "segoeui.ttf", "arial.ttf"] {
+        let path = std::path::Path::new("C:/Windows/Fonts").join(name);
+        if let Ok(bytes) = std::fs::read(&path) {
+            let mut fonts = egui::FontDefinitions::default();
+            fonts
+                .font_data
+                .insert("persian".to_owned(), egui::FontData::from_owned(bytes));
+            for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                fonts
+                    .families
+                    .entry(family)
+                    .or_default()
+                    .push("persian".to_owned());
+            }
+            ctx.set_fonts(fonts);
+            return;
+        }
     }
 }
 
