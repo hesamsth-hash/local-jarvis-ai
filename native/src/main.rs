@@ -720,7 +720,13 @@ impl Jarvis {
                     }
                 }
             }
-            if final_answer.is_err() {
+            // A tool ran but the model wrote no closing sentence: show the last
+            // tool result instead of an empty reply, so the user sees what was done.
+            let empty = match &final_answer {
+                Ok(text) => text.trim().is_empty(),
+                Err(_) => true,
+            };
+            if empty {
                 if let Some(result) = last_result {
                     final_answer = Ok(result);
                 }

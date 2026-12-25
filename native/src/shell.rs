@@ -148,6 +148,14 @@ pub fn open(target: &str) -> Result<String, String> {
         return launch_app(target);
     }
 
+    // A short file name is looked up in the default folder (the Desktop), so
+    // "pong.html" opens the file JARVIS just wrote there.
+    let target = match crate::files::short_path(target) {
+        Some(path) if path.is_file() => path.display().to_string(),
+        _ => target.to_string(),
+    };
+    let target = target.as_str();
+
     #[cfg(windows)]
     let mut command = {
         use std::os::windows::process::CommandExt;

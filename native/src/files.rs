@@ -1,19 +1,48 @@
 // File tools — the port of the web app's File Controller.
 //
-// Everything happens under one folder, %USERPROFILE%\.jarvis\files unless
-// JARVIS_FILES says otherwise. Paths are taken relative to it and ".." is
-// refused, so a mistaken tool call cannot reach the rest of the disk.
+// Short paths live under one default folder, the user's Desktop, so a file
+// JARVIS writes ("pong.html") is easy to find. JARVIS_FILES overrides it.
+// A home folder with no Desktop falls back to %USERPROFILE%\.jarvis\files.
+// ".." is refused, so a mistaken tool call cannot wander by guesswork.
 
 use std::path::{Component, Path, PathBuf};
 
 pub fn root() -> PathBuf {
     let dir = match std::env::var_os("JARVIS_FILES") {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
-        _ => crate::store::folder().join("files"),
+        _ => default_folder(),
     };
     // A first /ls must not fail just because nothing has been written yet.
     let _ = std::fs::create_dir_all(&dir);
     dir
+}
+
+/// The user's Desktop when it exists, else the old .jarvis\files folder.
+fn default_folder() -> PathBuf {
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from);
+    if let Some(home) = home {
+        let desktop = home.join("Desktop");
+        if desktop.is_dir() {
+            return desktop;
+        }
+    }
+    crate::store::folder().join("files")
+}
+
+/// The full path for a short name in the default folder, for `open`:
+/// "pong.html" finds ...\Desktop\pong.html. None for a full path or a URL.
+pub fn short_path(name: &str) -> Option<PathBuf> {
+    let name = name.trim();
+    if name.is_empty() || name.contains("://") {
+        return None;
+    }
+    let raw = Path::new(name);
+    if raw.is_absolute() || name.contains(':') {
+        return None;
+    }
+    resolve(name).ok()
 }
 
 /// A path. A full one such as `D:\shots` or `C:\Users\me\notes.txt` is taken as

@@ -87,21 +87,21 @@ pub fn definitions() -> Value {
             "parameters": { "type": "object", "properties": {} } } },
         { "type": "function", "function": {
             "name": "file_list",
-            "description": "List the files and folders in a folder on any drive, for example C:/Users or D:/. An empty path lists the JARVIS file folder.",
+            "description": "List the files and folders in a folder on any drive, for example C:/Users or D:/. An empty path lists the Desktop.",
             "parameters": { "type": "object", "properties": { "dir": { "type": "string" } } } } },
         { "type": "function", "function": {
             "name": "file_read",
-            "description": "Read a text file on any drive, by full path or by a short path inside the JARVIS file folder.",
+            "description": "Read a text file on any drive, by full path or by a short path on the Desktop.",
             "parameters": { "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"] } } },
         { "type": "function", "function": {
             "name": "file_write",
-            "description": "Create or replace a text file in the JARVIS file folder and return the size written.",
+            "description": "Create or replace a text file and return the size written. A short path such as pong.html goes on the user's Desktop; a full path writes there instead.",
             "parameters": { "type": "object", "properties": {
                 "path": { "type": "string" }, "content": { "type": "string" }
             }, "required": ["path", "content"] } } },
         { "type": "function", "function": {
             "name": "file_copy",
-            "description": "Copy a file or a whole folder, on any drive. Use full paths such as D:/shots or a short path inside the JARVIS file folder.",
+            "description": "Copy a file or a whole folder, on any drive. Use full paths such as D:/shots or a short path on the Desktop.",
             "parameters": { "type": "object", "properties": {
                 "from": { "type": "string" }, "to": { "type": "string" }
             }, "required": ["from", "to"] } } },
@@ -113,7 +113,7 @@ pub fn definitions() -> Value {
             }, "required": ["from", "to"] } } },
         { "type": "function", "function": {
             "name": "file_delete",
-            "description": "Delete a file or folder inside the JARVIS file folder. Ask the user first.",
+            "description": "Delete a file or folder on the Desktop or a full path. Ask the user first.",
             "parameters": { "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"] } } },
         { "type": "function", "function": {
             "name": "remember",
