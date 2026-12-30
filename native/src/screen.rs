@@ -45,3 +45,49 @@ pub fn capture() -> Result<Shot, String> {
         height,
     })
 }
+
+/// The OCR script, baked into the exe like the setup script, so an installed
+/// JARVIS does not need the source tree.
+const OCR_SCRIPT: &str = include_str!("../ocr.ps1");
+
+/// Read the text on the primary screen with the OCR engine that ships with
+/// Windows: capture, then run the script and return its lines.
+pub fn read_text() -> Result<String, String> {
+    let shot = capture()?;
+    let dir = crate::store::folder();
+    let _ = fs::create_dir_all(&dir);
+    let script = dir.join("ocr.ps1");
+    fs::write(&script, OCR_SCRIPT).map_err(|e| format!("Couldn't write the OCR script: {e}"))?;
+
+    let mut command = std::process::Command::new("powershell.exe");
+    command
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(&script)
+        .arg("-Path")
+        .arg(&shot.path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let output = command
+        .spawn()
+        .and_then(|child| child.wait_with_output())
+        .map_err(|e| format!("Couldn't start PowerShell for screen text: {e}"))?;
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if !output.status.success() {
+        let error = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if error.is_empty() {
+            format!("Screen text failed (code {:?}).", output.status.code())
+        } else {
+            error
+        });
+    }
+    if text.is_empty() {
+        return Ok("No text was found on the screen.".to_string());
+    }
+    Ok(text)
+}

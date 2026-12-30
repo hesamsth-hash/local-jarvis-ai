@@ -78,6 +78,10 @@ pub fn definitions() -> Value {
             "description": "Capture the screen and attach it so you can answer questions about what is visible.",
             "parameters": { "type": "object", "properties": {} } } },
         { "type": "function", "function": {
+            "name": "screen_text",
+            "description": "Read the text that is on the primary screen with Windows OCR and return its lines. Use it to read what a window, page or dialog says.",
+            "parameters": { "type": "object", "properties": {} } } },
+        { "type": "function", "function": {
             "name": "screenshot",
             "description": "Capture the primary screen to ~/.jarvis/screenshot.png and report its dimensions.",
             "parameters": { "type": "object", "properties": {} } } },
@@ -159,6 +163,7 @@ pub fn step_label(name: &str, args: &Value) -> String {
     let a = |key: &str| s(args, key);
     match name {
         "look" | "screenshot" => "see the screen".to_string(),
+        "screen_text" => "read the screen text".to_string(),
         "mouse_click" => format!("click {}", arg_or(args, "button", "left")),
         "mouse_move" => format!("move mouse to {}, {}", a("x"), a("y")),
         "mouse_scroll" => format!("scroll {}", a("amount")),
@@ -252,6 +257,7 @@ pub fn execute(name: &str, args: &Value, input: &Arc<InputState>) -> String {
         "open" => crate::shell::open(s(args, "target")),
         "launch_app" => crate::shell::launch_app(s(args, "name")),
         "notify" => crate::shell::notify(s(args, "title"), s(args, "body")),
+        "screen_text" => screen::read_text(),
         "screenshot" => screen::capture()
             .map(|shot| format!("Screenshot saved: {} ({}x{}).", shot.path.display(), shot.width, shot.height)),
         "screen_metrics" => input

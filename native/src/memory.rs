@@ -130,6 +130,40 @@ pub fn forget(text: &str) -> String {
     format!("Forgot {gone}. {} left.", kept.len())
 }
 
+/// Change the fact at `index` (from `all()`) to new text. The same words are
+/// kept once, so an edit cannot make a duplicate.
+pub fn edit(index: usize, text: &str) -> String {
+    let text = text.trim();
+    if text.is_empty() {
+        return "A fact cannot be empty.".to_string();
+    }
+    let mut facts = load();
+    if index >= facts.len() {
+        return "That fact is not there any more.".to_string();
+    }
+    if facts
+        .iter()
+        .enumerate()
+        .any(|(i, fact)| i != index && fact.eq_ignore_ascii_case(text))
+    {
+        return format!("That fact is already in memory: {text}");
+    }
+    facts[index] = text.to_string();
+    save(&facts);
+    "Fact saved.".to_string()
+}
+
+/// Drop the fact at `index` (from `all()`).
+pub fn remove(index: usize) -> String {
+    let mut facts = load();
+    if index >= facts.len() {
+        return "That fact is not there any more.".to_string();
+    }
+    facts.remove(index);
+    save(&facts);
+    format!("Removed. {} left.", facts.len())
+}
+
 pub fn count() -> usize {
     cached().len()
 }

@@ -280,6 +280,10 @@ struct Jarvis {
     speech_full: bool,
     /// True while the FACTS window is open.
     facts_open: bool,
+    /// Fact being edited in the FACTS window: its index and the text so far.
+    fact_edit: Option<(usize, String)>,
+    /// Text typed into the add-fact field of the FACTS window.
+    fact_new: String,
     /// True while the HELP window is open.
     help_open: bool,
     /// OS input simulation (mouse, keyboard), ported from the Tauri commands.
@@ -493,6 +497,8 @@ impl Jarvis {
             spoken_lines: 0,
             speech_full: settings_speech_full,
             facts_open: false,
+            fact_edit: None,
+            fact_new: String::new(),
             help_open: false,
             input_state: std::sync::Arc::new(input::InputState::new()),
             brain,
@@ -643,7 +649,29 @@ impl Jarvis {
                 if run.load(Ordering::SeqCst) != id {
                     return;
                 }
-                match brain::chat_turn_stream(&url, &model, key.as_deref(), &messages, &tools, &mut sink) {
+                // A dropped connection or a busy provider gets two more tries,
+                // so a short network blip does not lose the answer. Any text
+                // streamed by the failed try is cleared first.
+                let mut attempt = 0u32;
+                let turn = loop {
+                    if run.load(Ordering::SeqCst) != id {
+                        return;
+                    }
+                    match brain::chat_turn_stream(&url, &model, key.as_deref(), &messages, &tools, &mut sink) {
+                        Err(e) if attempt < 2 && brain::is_transient(&e) => {
+                            attempt += 1;
+                            let _ = step_tx.send("C".to_string());
+                            let label = format!("retry {attempt} of 2");
+                            let _ = step_tx.send(format!("S\t{label}"));
+                            ctx.request_repaint();
+                            std::thread::sleep(std::time::Duration::from_millis(1200 * attempt as u64));
+                            let _ = step_tx.send(format!("D\t{label}\tthe brain was unreachable"));
+                            ctx.request_repaint();
+                        }
+                        other => break other,
+                    }
+                };
+                match turn {
                     Ok(brain::TurnResult::Final(t)) => {
                         final_answer = Ok(t);
                         break;
@@ -1282,7 +1310,11 @@ impl Jarvis {
             let kind = parts.next().unwrap_or("");
             let label = parts.next().unwrap_or("").to_string();
             let detail = parts.next().unwrap_or("").to_string();
-            if kind == "S" {
+            if kind == "C" {
+                // A retry starts: drop half-streamed text from the failed try.
+                self.live.clear();
+                self.speech_left.clear();
+            } else if kind == "S" {
                 self.tool_busy = true;
                 self.steps.push((label, None));
             } else if kind == "D" {
@@ -2383,11 +2415,13 @@ impl Jarvis {
             return;
         }
         let mut open = true;
+        // Result of an edit, remove or add, shown in the window and the transcript.
+        let mut note: Option<String> = None;
         egui::Window::new("FACTS")
             .fade_in(true)
             .open(&mut open)
-            .default_width(380.0)
-            .default_height(300.0)
+            .default_width(440.0)
+            .default_height(330.0)
             .resizable(true)
             .collapsible(false)
             .show(ctx, |ui| {
@@ -2398,15 +2432,93 @@ impl Jarvis {
                             .size(10.0)
                             .color(DIM),
                     );
-                    return;
+                } else {
+                    ui.label(
+                        RichText::new("Check a fact, fix it, or remove it.")
+                            .size(9.0)
+                            .color(DIM),
+                    );
+                    ui.add_space(3.0);
+                    egui::ScrollArea::vertical()
+                        .max_height(210.0)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            for (index, fact) in facts.iter().enumerate() {
+                                let editing = matches!(self.fact_edit, Some((i, _)) if i == index);
+                                if editing {
+                                    let mut save = false;
+                                    let mut cancel = false;
+                                    ui.horizontal(|ui| {
+                                        if let Some((_, text)) = self.fact_edit.as_mut() {
+                                            let field = ui.add(
+                                                egui::TextEdit::singleline(text)
+                                                    .desired_width(250.0)
+                                                    .font(egui::FontId::proportional(11.0))
+                                                    .text_color(TEXT),
+                                            );
+                                            if field.lost_focus()
+                                                && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                            {
+                                                save = true;
+                                            }
+                                        }
+                                        if ui.small_button("Save").clicked() {
+                                            save = true;
+                                        }
+                                        if ui.small_button("Cancel").clicked() {
+                                            cancel = true;
+                                        }
+                                    });
+                                    if save {
+                                        if let Some((i, text)) = self.fact_edit.take() {
+                                            note = Some(memory::edit(i, &text));
+                                        }
+                                    } else if cancel {
+                                        self.fact_edit = None;
+                                    }
+                                } else {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(format!("· {fact}")).size(10.5).color(TEXT),
+                                        );
+                                        if ui.small_button("Edit").clicked() {
+                                            self.fact_edit = Some((index, fact.clone()));
+                                        }
+                                        if ui.small_button("Remove").clicked() {
+                                            if matches!(self.fact_edit, Some((i, _)) if i == index) {
+                                                self.fact_edit = None;
+                                            }
+                                            note = Some(memory::remove(index));
+                                        }
+                                    });
+                                }
+                                ui.add_space(2.0);
+                            }
+                        });
                 }
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    for fact in facts {
-                        ui.label(RichText::new(format!("· {fact}")).size(10.5).color(TEXT));
-                        ui.add_space(2.0);
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let field = ui.add(
+                        egui::TextEdit::singleline(&mut self.fact_new)
+                            .hint_text("Add a fact…")
+                            .desired_width(280.0)
+                            .font(egui::FontId::proportional(11.0))
+                            .text_color(TEXT),
+                    );
+                    let enter = field.lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if (enter || ui.small_button("Add").clicked()) && !self.fact_new.trim().is_empty() {
+                        note = Some(memory::remember(&self.fact_new));
+                        self.fact_new.clear();
                     }
                 });
+                if let Some(text) = &note {
+                    ui.label(RichText::new(wrap_lines(text, 48)).size(9.0).color(DIM));
+                }
             });
+        if let Some(text) = note {
+            self.push(false, text, false);
+        }
         if !open {
             self.facts_open = false;
         }

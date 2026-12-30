@@ -881,6 +881,36 @@ pub fn explain(raw: &str) -> String {
     }
 }
 
+/// True when a failed brain call may work if it is tried again: a dropped
+/// connection, a timeout, or a provider that is busy or down. A wrong key, a
+/// missing model or a full account will fail the same way every time.
+pub fn is_transient(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    [
+        "no internet",
+        "can't be reached",
+        "busy or down",
+        "try again in a moment",
+        "stopped replying",
+        "closed the connection",
+        "couldn't send the request",
+        "timed out",
+        "timeout",
+        "overloaded",
+        "service unavailable",
+        "bad gateway",
+        " 500",
+        " 502",
+        " 503",
+        " 529",
+        "connection refused",
+        "connection reset",
+        "is the local brain running",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
 /// One small request with no tools: does this brain answer with the settings
 /// as typed? Used by the Test brain button.
 pub fn ping(url: &str, model: &str, key: Option<&str>) -> Result<String, String> {
