@@ -146,10 +146,10 @@ pub const PROVIDERS: &[Provider] = &[
     Provider {
         name: "freellmapi",
         label: "FreeLLMAPI",
-        url: "http://localhost:3001/v1/chat/completions",
+        url: "http://127.0.0.1:31415/v1/chat/completions",
         model: "auto",
         key_env: "FREELLMAPI_API_KEY",
-        note: "FreeLLMAPI on this machine; add provider keys in its dashboard, model auto picks one",
+        note: "FreeLLMAPI on this machine (port 31415); add provider keys in its dashboard, model auto picks one",
     },
 ];
 

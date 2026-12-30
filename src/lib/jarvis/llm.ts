@@ -121,8 +121,8 @@ export const PRESETS: {
     id: "freellmapi",
     label: "FreeLLMAPI 🔀 gateway",
     provider: "openai-compatible",
-    url: "http://localhost:3001/v1",
-    hint: "self-hosted router (tashfeenahmed/freellmapi) — stacks 34 free provider tiers (~7.4B tokens/mo) behind one endpoint. Install: freellmapi.co → add keys on its dashboard → paste its unified key below",
+    url: "http://127.0.0.1:31415/v1",
+    hint: "FreeLLMAPI router on this machine (port 31415, freellmapi.co) — add keys on its dashboard → paste its unified key below",
     cloud: true,
   },
   // ---- Keyed cloud: free tiers with a key ----
