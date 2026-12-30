@@ -143,6 +143,14 @@ pub const PROVIDERS: &[Provider] = &[
         key_env: "OPENROUTER_API_KEY",
         note: "one key for many models, some free",
     },
+    Provider {
+        name: "freellmapi",
+        label: "FreeLLMAPI",
+        url: "http://localhost:3001/v1/chat/completions",
+        model: "auto",
+        key_env: "FREELLMAPI_API_KEY",
+        note: "FreeLLMAPI on this machine; add provider keys in its dashboard, model auto picks one",
+    },
 ];
 
 pub fn provider(name: &str) -> Option<&'static Provider> {
